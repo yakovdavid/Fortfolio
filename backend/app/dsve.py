@@ -228,42 +228,48 @@ class DSVE:
         return balances
 
     async def get_buying_power(self, sb, user_id: str) -> Dict[str, Any]:
-        """GOLDEN RULE #1 read model: cash minus the emergency reserve
-        (system liquidity constraint - configurable, never hardcoded).
-        The authoritative enforcement remains the database trigger."""
+        """GOLDEN RULE #1 read model (spec C3, 2026-11-29): buying power per
+        currency = ledger cash minus the operational buffer (in the buffer's
+        currency; other currencies have no buffer), never below 0.
+        The broker credit line is NOT cash: it is reported for information
+        only and enters no calculation. The authoritative enforcement remains
+        the database trigger (fn_enforce_golden_rules)."""
         balances = await self.get_cash_balances(sb, user_id)
         settings_rows: List[dict] = await _db(lambda: (
             sb.table("user_settings")
-              .select("emergency_reserve_amount,emergency_reserve_currency,operational_cash_buffer,base_currency")
+              .select("operational_cash_buffer,operational_cash_buffer_currency,"
+                      "credit_line_amount,credit_line_currency,base_currency")
               .eq("user_id", user_id).execute().data
         ))
         user_settings = settings_rows[0] if settings_rows else {
-            "emergency_reserve_amount": 0, "emergency_reserve_currency": "ILS",
-            "operational_cash_buffer": 0, "base_currency": "ILS",
+            "operational_cash_buffer": 0, "operational_cash_buffer_currency": "ILS",
+            "credit_line_amount": 0, "credit_line_currency": "ILS", "base_currency": "ILS",
         }
-        reserve_ccy = user_settings["emergency_reserve_currency"]
-        reserve = float(user_settings["emergency_reserve_amount"])
+        buffer_ccy = user_settings["operational_cash_buffer_currency"]
         buffer_floor = float(user_settings["operational_cash_buffer"])
 
         buying_power = {
-            ccy: (balance - reserve if ccy == reserve_ccy else balance)
+            ccy: max(balance - (buffer_floor if ccy == buffer_ccy else 0.0), 0.0)
             for ccy, balance in balances.items()
         }
-        reserve_ccy_cash = balances.get(reserve_ccy, 0.0)
         return {
             "cash_balances": balances,
             "buying_power": buying_power,
-            "emergency_reserve": {"amount": reserve, "currency": reserve_ccy},
-            "operational_cash_buffer": buffer_floor,
-            # Cash Oxygen Level: buffer status is measured on buying power
-            # (reserve already excluded), per the 1,500 buffer spec:
-            "cash_oxygen_ok": (reserve_ccy_cash - reserve) >= buffer_floor,
+            "operational_cash_buffer": {"amount": buffer_floor, "currency": buffer_ccy},
+            # Informational only - never added to cash or buying power (C3):
+            "credit_line": {
+                "amount": float(user_settings["credit_line_amount"]),
+                "currency": user_settings["credit_line_currency"],
+                "counts_as_cash": False,
+            },
+            # Cash Oxygen: ledger cash in the buffer currency covers the buffer.
+            "cash_oxygen_ok": balances.get(buffer_ccy, 0.0) >= buffer_floor,
         }
 
     async def get_summary(self, sb, user_id: str) -> Dict[str, Any]:
         """Dashboard aggregate: totals, per-layer weights/drift vs the
         generic DNA, defense alerts, cash and buying power.
-        Weights use capital = invested + available cash (reserve excluded)."""
+        Weights use capital = invested + all ledger cash (credit line never included)."""
         metrics = await self.get_metrics(sb, user_id)
         cash = await self.get_buying_power(sb, user_id)
 
@@ -297,7 +303,7 @@ class DSVE:
         return {
             "user_id": user_id,
             "base_currency": first.get("base_currency"),
-            # capital = invested + available cash (emergency reserve excluded):
+            # capital = invested + all ledger cash (credit line never included, C3):
             "portfolio_value_base": first.get("portfolio_value_base", 0),
             "invested_value_base": first.get("invested_value_base", 0),
             "available_cash_base": first.get("available_cash_base", 0),

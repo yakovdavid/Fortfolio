@@ -1,7 +1,7 @@
 """Application settings.
 
 All values are environment-driven (12-factor). Nothing financial is
-hardcoded here: allocation DNA, liquidity rules and reserve amounts live
+hardcoded here: allocation DNA, liquidity rules, buffer and credit line live
 in the database (user_settings / allocation_layers), never in the backend.
 """
 from functools import lru_cache

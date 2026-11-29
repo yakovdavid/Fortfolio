@@ -56,7 +56,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 | GET | `/ping` | none | Health check / cold-start prevention |
 | GET | `/me/metrics` | Bearer JWT | Per-asset rows from ui_pipeline_metrics |
 | GET | `/me/summary` | Bearer JWT | Layers, drift, alerts, cash, buying power |
-| GET | `/me/buying-power` | Bearer JWT | Golden Rule #1 read model |
+| GET | `/me/buying-power` | Bearer JWT | Golden Rule #1 read model: cash − buffer per currency; credit line informational only |
 | POST | `/internal/sync` | X-API-Key | Manual DSVE market-data sync |
 | POST | `/internal/sync/watermarks?force=` | X-API-Key | Manual weekly watermark run (TRAILING positions only) |
 | GET | `/internal/quotes/{symbol}` | X-API-Key | Debug quote (raw + normalized) |
@@ -75,5 +75,8 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest -q                      # JWT verification suite
 ```
 
-Database: `database/tests/` holds a local Supabase stub and the Phase 2.1
-acceptance suite (run against a scratch PostgreSQL 15+, never against Supabase).
+Database: migrations run in order `01` → `05` (`04` must be its own
+transaction: it adds enum values that `05` uses). `database/tests/` holds a
+local Supabase stub and acceptance suites: `test_phase2_1.sql` (state after
+01–03) and `test_phase2_2.sql` (state after 01–05). Run them against a
+scratch PostgreSQL 15+, never against Supabase.

@@ -1,0 +1,206 @@
+# Fortfolio 2.0 — Unified Specification
+
+**Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2).
+**Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
+
+Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
+
+---
+
+## 0. Phase plan
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Foundation: schema, ledger, golden rules, `ui_pipeline_metrics` | Done |
+| 2 | FastAPI + DSVE (market data sync, watermarks) | Done |
+| 2.1 | 0% layers, cash in denominator, Recovery State latch, Supabase JWT auth, security hardening | Done, verified 2026-11-22 |
+| **2.2** | **Schema fixes from this spec: C3 liquidity rule, RECONCILIATION, OPENING_POSITION, asset type, Moat, Legacy flag, single-stock cap, status model, user_settings on signup** | **Next** |
+| 3 | FMP in FastAPI: ROIC, P/E, Capital Light ratios, earnings dates, daily closes; Quality peak + AUDIT state | Planned |
+| 4 | Templates (3 presets) + onboarding | Planned |
+| 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
+
+---
+
+## 1. Golden rules (hard guardrails, enforced in the database)
+
+**GR1 — Zero margin (revised by C3, 2026-11-29).**
+- After any cash-consuming transaction, ledger cash in that currency must stay **≥ `operational_cash_buffer`** (default 1,500 ILS). Going into the broker's credit line is impossible.
+- The broker credit line (Jake: 30,000 ILS at IBI) is stored as `credit_line_amount` for information only. It is **not cash** and enters **no** calculation: not buying power, not the allocation denominator.
+- `margin_trading_allowed` stays structurally `false`.
+- *Superseded:* the Phase 1 implementation subtracted the 30K from real cash. That was based on the assumption that the reserve is money in the account; it is a credit line.
+
+**GR2 — No ghost assets.** Holdings and cost basis derive only from ledger rows that create units: `BUY` and `OPENING_POSITION` (D2), minus `SELL`. Nothing else can make an asset appear.
+
+**GR3 — Data integrity.** Market data older than the user's TTL (default 15 min) puts the asset in `DATA_STALE`, which overrides every other status. TASE symbols get `.TA` automatically; Agorot are divided by 100 exactly once (see §10).
+
+**GR4 — Append-only ledger.** `ops_log` rows are never updated or deleted. Corrections are new rows (reversal or `RECONCILIATION`).
+
+---
+
+## 2. Templates (Phase 4) and their rules
+
+Users pick one of three templates; `allocation_layers` stores the result (generic storage, presets only in the UI).
+
+| Template | Core / Satellite / Quality | Quality ROIC floor | Capital Light required |
+|---|---|---|---|
+| Tactical Momentum | 70 / 20 / 10 | ROIC TTM **> 8%** | No |
+| Hyper-Quality | 80 / 0 / 20 | ROIC TTM **> 15%** | Yes |
+| Absolute Passive | 100 / 0 / 0 | n/a (no Quality, no radar) | n/a |
+
+---
+
+## 3. Layers and defense rules
+
+### 3.1 Core — eternal hold
+No stops, no sells. Drift is corrected only with new deposits.
+
+### 3.2 Satellite — Recovery State (unchanged since 2026-11-18)
+- On opening a position cycle (first BUY or re-entry after a full exit) the 52-week high at that moment is captured as `entry_hwm`.
+- **RECOVERY:** price < `entry_hwm` → Stop Market locked at `entry_price × 0.88`. It does not move.
+- **TRAILING:** price ≥ `entry_hwm` → 12% trailing stop from the peak. One-way latch per cycle.
+- Add-on buys inside an open cycle keep the first entry price and stop.
+- **Stop evaluation:** against the **live** price (decision 2026-11-20).
+- **Trailing peak update:** **weekly** (C1). Deliberate: a slower ratchet gives the volatile layer room and avoids whipsaw exits.
+- Entry (radar): Kill Zone = pullback −3% to −7% from SMA50; deeper than −7% = Overshot; below SMA200 = Invalidated.
+- Holding: pullback ≥ 11.5% from SMA50 = `STRUCTURAL_BREAKDOWN` warning.
+
+### 3.3 Quality
+
+**R1 — Moat (Phase 2.2 schema, Phase 5 UI).** Manual per user and ticker: `WIDE | NARROW | NONE | UNRATED`, default `UNRATED`. Never derived from data. Only Wide or Narrow pass the entry rule.
+
+**R2 — Value Zone entry (Phase 3 data, Phase 4 templates).** Every rule of the active template must pass; unknown data fails its rule.
+
+| Rule | Definition | Kind |
+|---|---|---|
+| ROIC | ROIC TTM (FMP, NOPAT-based) **strictly greater** than the template floor | Quality gate |
+| Moat | Wide or Narrow | Quality gate |
+| Capital Light (Hyper-Quality only) | 3-year mean CapEx/Revenue ≤ 5% **and** 3-year mean CapEx/OCF ≤ 20% | Quality gate |
+| Valuation | P/E TTM < 5-year mean annual P/E (loss years excluded; P/E TTM ≤ 0 fails) | Price gate |
+| Statistical | Z-Score ≤ −1.0 over the last **504 completed trading sessions** | Price gate |
+| Position cap | Post-trade weight ≤ 5% (§4) | Portfolio gate |
+
+Classification: fails a quality gate → **Invalidated**; passes quality gates but fails a price/portfolio gate → **Watch**; passes all → **Value Zone**. The UI shows ✓/✗ with the value for every rule.
+
+Formulas (verified on FMP `/stable/ratios` annual): CapEx/Revenue = mean of yearly `capexPerShare / revenuePerShare` over the last 3 fiscal years; CapEx/OCF = mean of yearly `capexPerShare / operatingCashFlowPerShare`; a partial window = unknown. P/E TTM from `/stable/ratios-ttm`.
+Test vector: ZTS (FY2023–2025) → CapEx/Revenue 7.4%, CapEx/OCF 24.9% → fails Capital Light; 5y mean P/E 35.78.
+
+**R3 — FUNDAMENTAL AUDIT (Phase 3 state, Phase 5 alerts).** A held Quality position gets `FUNDAMENTAL_AUDIT_REQUIRED` on any trigger:
+1. **Drawdown:** last **completed daily close** ≤ −15% from `quality_peak_since_entry` (never the live price).
+2. **Step:** after an audit marked *thesis intact*, a daily close ≤ `next_audit_level` = 0.85 × the last completed close at the moment of marking. Repeats with each *intact* mark.
+3. **Post-earnings:** on the close of the 3rd completed session after a quarterly report, regardless of price.
+
+Reference peak: `quality_peak_since_entry = max(highest daily close since the first unit-creating row, first entry price)`, stored normalized in local currency, raised by each new close, never lowered; add-on buys don't reset it. Initialization: highest close since the first BUY/OPENING_POSITION date, else the current 52-week close high. (Not the 52-week high: Quality entries are bought at Z ≤ −1, well below it.)
+
+Latch: stays until the user marks **Audited** with an outcome (*thesis intact* / *thesis broken*); never cleared by price recovery. After Audited, a close back above `peak × 0.85` re-arms and cancels any step. *Thesis broken* sets no step and is a LEGACY_EXIT trigger. The first report seen for a holding is a baseline only; a report during a pending audit is covered by it. AUDIT never generates a sell.
+
+Test vectors: FICO peak 706.50 → trigger 600.53; *intact* at 590.00 → step 501.50; *intact* at 500.00 → step 425.00. FICO report 2026-11-04 after close → sessions 11-05, 11-06, 11-09 → audit due on the 2026-11-09 close.
+
+Storage (C1): current state (peak, latch, next level) in `risk_profiles`; every audit and its outcome in an **append-only audit log**.
+
+**R4 — FUNDAMENTAL DEGRADATION (Phase 5).** ROIC TTM below the template floor. Action text: "Exit & redeploy only into template-qualifying names". Not applied to Legacy holdings.
+
+**R5 — Legacy Hold (Phase 2.2 schema, Phase 5).** User-set `is_legacy` per holding (positions kept from before the active template; not a hardcoded list). No adds (every BUY blocked). HOLD while ROIC TTM ≥ 8% and Moat ≠ None. `LEGACY_EXIT` (never automatic) when ROIC TTM < 8%, Moat = None, or the last audit outcome = thesis broken. Replaces DEGRADATION and the Value Zone signal for that holding.
+
+---
+
+## 4. Portfolio-level locks
+
+| Rule | Definition | Phase |
+|---|---|---|
+| **R6 — Single-stock cap** | A single stock (asset type `STOCK`; not ETF, index fund or mutual fund) ≤ **5%** of the denominator (§5). Purchase lock only: `CAP_LOCK` when current weight ≥ 5%; a BUY whose post-trade weight > 5% is rejected (exactly 5.00% allowed; the fee reduces the denominator). Enforced in the ledger trigger like zero margin. | 2.2 |
+| Overweight lock | A layer above its target by more than 1 point → no buys in that layer | 5 |
+| Rebalance | Only when a layer's absolute drift > 2.5 points | Post-MVP (FTRE) |
+| Core Shield | Core deficit > 5 points → no buys in other layers | Post-MVP (FTRE) |
+
+---
+
+## 5. Liquidity and the allocation denominator
+
+- **Buying power** = ledger cash − `operational_cash_buffer`, per currency, never below 0.
+- **Denominator** for every weight (layers, assets, cap) = invested value + cash converted to base currency; negative cash counts as 0. The credit line is never included.
+- Whole shares only.
+
+---
+
+## 6. Fees (per-user parameters)
+
+`broker_fee_per_trade`, `fee_rate_pct`, `fee_min_amount` (per market) and `max_fee_erosion_pct` (default 0.5%) are user settings. A BUY whose fee exceeds the erosion limit is rejected.
+Jake's values (his data, not product defaults): IBI US $7.50 per trade → minimum trade $1,500; IBI TASE 0.08%, minimum 2.35 ILS → minimum trade 470 ILS.
+
+---
+
+## 7. Ledger transaction types
+
+| Type | Cash effect | Units | Golden-rule check | Notes |
+|---|---|---|---|---|
+| DEPOSIT / WITHDRAWAL | + / − | — | WITHDRAWAL: GR1 | Real money in/out (used for performance) |
+| EXCHANGE | source − / target + | — | GR1 on source | Existing convention |
+| BUY / SELL | − / + | + / − | BUY: GR1, R6, Legacy; SELL: no ghost sells | |
+| DIVIDEND | + | — | — | |
+| **RECONCILIATION** (D1) | + or − | — | **Exempt from GR1** | Aligns ledger cash to the broker (source of truth). Columns: `direction` (IN/OUT), **required** `category` (`INTEREST`, `FEES`, `DIVIDEND_TAX`, `FX`, `UNEXPLAINED` — default), optional memo. Not counted as a deposit. The UI shows the cumulative unexplained total. Suggested routine: monthly, when the IBI statement arrives. |
+| **OPENING_POSITION** (D2) | none | + | **Exempt from GR1** | Imports a holding bought before logging: units, broker average cost, original purchase date. Counts as a BUY for holdings, cost and peaks; not a deposit. |
+
+---
+
+## 8. Status model (C2)
+
+Three outputs per held asset in `ui_pipeline_metrics`:
+
+| Column | Meaning | Values (headline precedence, left wins) |
+|---|---|---|
+| `defense_status` | Health of the position | `DATA_STALE` > `SELL_TRIGGERED` > `FUNDAMENTAL_AUDIT_REQUIRED` > `LEGACY_EXIT` > `FUNDAMENTAL_DEGRADATION` > `HOLD` |
+| `buy_lock` | Whether adding is allowed | `CAP_LOCK`, `OVERWEIGHT_LOCK`, `LEGACY_NO_ADD`, or null |
+| `active_alerts` | Every alert currently active | Array, so the UI never hides a co-occurring alert |
+
+---
+
+## 9. Background jobs (C1)
+
+| Job | Cadence | Keyed on |
+|---|---|---|
+| DSVE price sync | Every 15 min | Wall clock |
+| Satellite trailing peak | Weekly | Last completed weekly bar |
+| Quality job (peak, drawdown, step, post-earnings, latch) | Daily | **Last completed session per exchange**, idempotent by session date (TASE and US close at different times; an in-progress session is never treated as a close) |
+| Fundamentals refresh (ROIC, ratios, earnings dates) | Daily check, refetch when stale | Per symbol |
+
+---
+
+## 10. Canonical units (R7)
+
+Every stored price, peak and watermark is in **normalized local currency** (TASE: Agorot ÷ 100 exactly once, calibration applied). USD only for display and USD math, at the current rate. Never store a peak in USD for a Shekel instrument.
+
+---
+
+## 11. Data requirements (Phase 3, FMP Starter plan)
+
+- `/stable/key-metrics-ttm` → `returnOnInvestedCapitalTTM`
+- `/stable/ratios-ttm` → `priceToEarningsRatioTTM`
+- `/stable/ratios?period=annual&limit=5` → `priceToEarningsRatio`, `capexPerShare`, `revenuePerShare`, `operatingCashFlowPerShare`
+- `/stable/earnings?symbol=` → report dates (`epsActual` null = upcoming)
+- Daily closes, ≥ 504 completed sessions (Z-Score, 52-week close high, max close since a date)
+- Coverage: Starter = US symbols only. TASE holdings get no FMP fundamentals; their values come from the user.
+- Keys stay server-side (FastAPI). Commercial launch requires a provider license that allows redistribution.
+
+---
+
+## 12. Product wording (regulatory)
+
+Fortfolio is a portfolio **rule-enforcement engine**, not investment advice. No "Buy"/"Sell" recommendations; use rule language ("Allowed by rule", "Blocked by rule: …", "Target allocation gap identified"). Every alert is a prompt for the user's own decision.
+
+---
+
+## 13. Per-user data vs product defaults
+
+Moat ratings, Legacy flags, fee values, the credit line amount and the watchlist are user data. Jake's values (e.g. MA/V Wide; DE, ECL, LIN, AMT, WM, FICO, ADBE, INTU Narrow; DE and ECL Legacy) are never seeded into the product.
+
+---
+
+## Appendix A — Not carried over from Pipeline
+P3 (hardcoded 70/20/10 export headers: Fortfolio reads `allocation_layers`), P11 (personal watchlist), on-device storage details, collapsible cards (Phase 5 UI idea at most).
+
+## Appendix B — Superseded statements to remove elsewhere
+- "Exclude 30,000 ILS from any Buying Power or Cash calculation" read as *subtract from cash* → replaced by GR1 (credit line is not cash).
+- "Satellites: trailing stop evaluated on weekly close" → stop on live price; only the peak updates weekly.
+- "Quality: 15% drawdown kill switch" with no anchor / from the 52-week high → R3 (daily close vs. peak since entry, plus step and post-earnings triggers).
+- "Custom sum-to-100% allocation" in the UI → three templates only.
