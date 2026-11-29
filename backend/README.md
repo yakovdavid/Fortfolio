@@ -60,6 +60,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 | POST | `/internal/sync` | X-API-Key | Manual DSVE market-data sync |
 | POST | `/internal/sync/watermarks?force=` | X-API-Key | Manual weekly watermark run (TRAILING positions only) |
 | GET | `/internal/quotes/{symbol}` | X-API-Key | Debug quote (raw + normalized) |
+| POST | `/internal/sync/fundamentals?force=&symbol=` | X-API-Key | FMP fundamentals refresh (STOCK assets; once per day unless force) |
+| POST | `/internal/sync/closes?force=&symbol=` | X-API-Key | FMP completed daily closes (US only; first run backfills ~3 years) |
+| GET | `/internal/fundamentals/{symbol}` | X-API-Key | Stored fundamentals + price statistics (Z-Score, 252-session high) |
 
 Removed in 2.1: `/portfolio/{user_id}/*` (identity from the URL is not
 acceptable in a multi-tenant system).
@@ -67,6 +70,14 @@ acceptable in a multi-tenant system).
 The scheduler runs a sync every `SYNC_INTERVAL_SECONDS` (default 15 min)
 and attempts the weekly watermark job each cycle (executes only on
 `WATERMARK_UPDATE_WEEKDAY`, skips watermarks already updated this week).
+
+## Market data (Phase 3a)
+
+- Live prices: Yahoo (`market_data.py`, 15-min freshness).
+- Fundamentals + completed daily closes: FMP Starter, US listings only (`fmp.py` fetches,
+  `fundamentals.py` computes - pure and unit-tested, `market_sync.py` persists).
+- Non-US symbols get `status = NOT_COVERED`; an unknown value fails its rule (spec R2).
+- Requires `FMP_API_KEY` in `backend/.env`. Without it the daily job is skipped.
 
 ## Tests
 

@@ -1,0 +1,194 @@
+"""Phase 3a daily market-data jobs: FMP fundamentals + completed daily closes.
+
+Both jobs are idempotent and safe to call every scheduler cycle:
+  - fundamentals: refreshed at most once per UTC day per symbol (force= overrides).
+  - daily closes: fetched only when a newer completed session should exist;
+    upserts on (symbol, session_date), so re-runs never duplicate.
+Writes use the service-role client (global reference tables, spec §11).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from .config import get_settings
+from .fmp import FMPError, FMPNotConfigured, fmp
+from .fundamentals import (
+    build_fundamentals_row,
+    completed_closes,
+    is_fmp_covered,
+    last_completed_us_session,
+    not_covered_row,
+)
+from .supabase_client import get_supabase
+
+logger = logging.getLogger("fortfolio.market_sync")
+
+UPSERT_CHUNK = 500
+# Assets whose rules read fundamentals (Quality gates / degradation).
+FUNDAMENTALS_ASSET_TYPES = ("STOCK",)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _db(fn):
+    return await asyncio.to_thread(fn)
+
+
+class MarketSync:
+    def __init__(self) -> None:
+        # symbol -> expected session already checked (avoids refetching on holidays)
+        self._closes_checked: Dict[str, date] = {}
+
+    # ------------------------------------------------------------------ #
+    async def _active_assets(self, sb) -> List[dict]:
+        return await _db(lambda: (
+            sb.table("portfolio_assets")
+              .select("data_symbol,asset_type")
+              .eq("is_active", True)
+              .execute().data
+        )) or []
+
+    # ------------------------------------------------------------------ #
+    # Fundamentals                                                       #
+    # ------------------------------------------------------------------ #
+    async def sync_fundamentals(self, force: bool = False, symbols: Optional[List[str]] = None) -> Dict[str, Any]:
+        sb = get_supabase()
+        report: Dict[str, Any] = {"updated": [], "skipped_fresh": [], "not_covered": [], "failed": [],
+                                  "started_at": _utcnow().isoformat()}
+        if symbols is None:
+            assets = await self._active_assets(sb)
+            symbols = sorted({a["data_symbol"] for a in assets if a.get("asset_type") in FUNDAMENTALS_ASSET_TYPES})
+        if not symbols:
+            report["finished_at"] = _utcnow().isoformat()
+            return report
+
+        today_utc = _utcnow().date()
+        existing = await _db(lambda: (
+            sb.table("fundamentals").select("symbol,fetched_at,status").in_("symbol", symbols).execute().data
+        )) or []
+        fresh = {
+            r["symbol"] for r in existing
+            if r.get("status") in ("OK", "PARTIAL", "NOT_COVERED")
+            and str(r.get("fetched_at", ""))[:10] == today_utc.isoformat()
+        }
+
+        rows: List[dict] = []
+        for symbol in symbols:
+            if not force and symbol in fresh:
+                report["skipped_fresh"].append(symbol)
+                continue
+            if not is_fmp_covered(symbol):
+                rows.append(not_covered_row(symbol))
+                report["not_covered"].append(symbol)
+                continue
+            try:
+                km, rt, annual, earn = await asyncio.gather(
+                    fmp.key_metrics_ttm(symbol),
+                    fmp.ratios_ttm(symbol),
+                    fmp.ratios_annual(symbol),
+                    fmp.earnings(symbol),
+                )
+            except FMPNotConfigured:
+                raise
+            except FMPError as err:
+                # Keep the last good row: values and fetched_at stay as they were.
+                logger.error("Fundamentals fetch failed for %s: %s", symbol, err)
+                report["failed"].append({"symbol": symbol, "error": str(err)})
+                continue
+            row = build_fundamentals_row(
+                symbol, key_metrics_ttm=km, ratios_ttm=rt,
+                annual_ratios=annual or [], earnings=earn or [], today=today_utc,
+            )
+            rows.append(row)
+            report["updated"].append({"symbol": symbol, "status": row["status"]})
+
+        if rows:
+            now_iso = _utcnow().isoformat()
+            for r in rows:
+                r["fetched_at"] = now_iso
+                r["source"] = "FMP"
+            await _db(lambda: sb.table("fundamentals").upsert(rows, on_conflict="symbol").execute())
+
+        report["finished_at"] = _utcnow().isoformat()
+        return report
+
+    # ------------------------------------------------------------------ #
+    # Daily closes                                                       #
+    # ------------------------------------------------------------------ #
+    async def sync_daily_closes(self, force: bool = False, symbols: Optional[List[str]] = None) -> Dict[str, Any]:
+        sb = get_supabase()
+        settings = get_settings()
+        now = _utcnow()
+        expected = last_completed_us_session(now)
+        report: Dict[str, Any] = {"expected_session": expected.isoformat(), "inserted": {},
+                                  "up_to_date": [], "not_covered": [], "failed": [],
+                                  "started_at": now.isoformat()}
+        if symbols is None:
+            assets = await self._active_assets(sb)
+            symbols = sorted({a["data_symbol"] for a in assets})
+        if not symbols:
+            report["finished_at"] = _utcnow().isoformat()
+            return report
+
+        stats = await _db(lambda: (
+            sb.table("symbol_price_stats").select("symbol,last_session_date").in_("symbol", symbols).execute().data
+        )) or []
+        last_by_symbol = {r["symbol"]: date.fromisoformat(r["last_session_date"])
+                          for r in stats if r.get("last_session_date")}
+
+        for symbol in symbols:
+            if not is_fmp_covered(symbol):
+                report["not_covered"].append(symbol)
+                continue
+            last = last_by_symbol.get(symbol)
+            if not force and (
+                (last is not None and last >= expected) or self._closes_checked.get(symbol) == expected
+            ):
+                report["up_to_date"].append(symbol)
+                continue
+            start = (last + timedelta(days=1)) if (last and not force) else (
+                now.date() - timedelta(days=settings.closes_history_days))
+            try:
+                payload = await fmp.eod_full(symbol, start, expected)
+            except FMPNotConfigured:
+                raise
+            except FMPError as err:
+                logger.error("Daily closes fetch failed for %s: %s", symbol, err)
+                report["failed"].append({"symbol": symbol, "error": str(err)})
+                continue
+            rows = completed_closes(payload or [], symbol, now)
+            for i in range(0, len(rows), UPSERT_CHUNK):
+                chunk = rows[i:i + UPSERT_CHUNK]
+                await _db(lambda chunk=chunk: (
+                    sb.table("daily_closes").upsert(chunk, on_conflict="symbol,session_date").execute()
+                ))
+            self._closes_checked[symbol] = expected
+            report["inserted"][symbol] = len(rows)
+
+        report["finished_at"] = _utcnow().isoformat()
+        return report
+
+    # ------------------------------------------------------------------ #
+    async def run_daily(self) -> Dict[str, Any]:
+        """Scheduler entry point: both jobs, self-guarded. No-op without a key."""
+        if not get_settings().fmp_api_key:
+            return {"skipped": "FMP_API_KEY not set"}
+        closes = await self.sync_daily_closes()
+        fundamentals = await self.sync_fundamentals()
+        return {"closes": closes, "fundamentals": fundamentals}
+
+    # ------------------------------------------------------------------ #
+    async def get_symbol_data(self, symbol: str) -> Dict[str, Any]:
+        sb = get_supabase()
+        fund = await _db(lambda: sb.table("fundamentals").select("*").eq("symbol", symbol).execute().data)
+        stats = await _db(lambda: sb.table("symbol_price_stats").select("*").eq("symbol", symbol).execute().data)
+        return {"symbol": symbol, "fundamentals": fund[0] if fund else None,
+                "price_stats": stats[0] if stats else None}
+
+
+market_sync = MarketSync()

@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # TASE weekly close (Thursday) and the US weekly close (Friday).
     watermark_update_weekday: int = 5
 
+    # --- FMP (fundamentals + completed daily closes; Starter plan = US only) ---
+    fmp_api_key: str = ""                  # secret: backend/.env only
+    fmp_base_url: str = "https://financialmodelingprep.com/stable"
+    fmp_concurrency: int = 3               # parallel FMP requests
+    fmp_max_retries: int = 3               # backoff on 429 / 5xx
+    closes_history_days: int = 1100        # first backfill (>= 504 sessions + margin)
 
     @property
     def cors_origins(self) -> list[str]:
