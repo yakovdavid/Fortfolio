@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -15,8 +15,9 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 1 | Foundation: schema, ledger, golden rules, `ui_pipeline_metrics` | Done |
 | 2 | FastAPI + DSVE (market data sync, watermarks) | Done |
 | 2.1 | 0% layers, cash in denominator, Recovery State latch, Supabase JWT auth, security hardening | Done, verified 2026-11-22 |
-| **2.2** | **Schema fixes from this spec: C3 liquidity rule, RECONCILIATION, OPENING_POSITION, asset type, Moat, Legacy flag, single-stock cap, status model, user_settings on signup** | **Next** |
-| 3 | FMP in FastAPI: ROIC, P/E, Capital Light ratios, earnings dates, daily closes; Quality peak + AUDIT state | Planned |
+| 2.2 | Schema fixes from this spec: C3 liquidity rule, RECONCILIATION, OPENING_POSITION, asset type, Moat, Legacy flag, single-stock cap, status model, user_settings on signup | Done, 2026-11-29 |
+| 3a | FMP data layer: `fundamentals`, `daily_closes`, `symbol_price_stats` (Z-Score, 252-session close high), daily sync job | Done, verified 2026-11-29 (ZTS live) |
+| **3b** | **Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses** | **Next** |
 | 4 | Templates (3 presets) + onboarding | Planned |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
@@ -92,7 +93,7 @@ Test vector: ZTS (FY2023–2025) → CapEx/Revenue 7.4%, CapEx/OCF 24.9% → fai
 
 Reference peak: `quality_peak_since_entry = max(highest daily close since the first unit-creating row, first entry price)`, stored normalized in local currency, raised by each new close, never lowered; add-on buys don't reset it. Initialization: highest close since the first BUY/OPENING_POSITION date, else the current 52-week close high. (Not the 52-week high: Quality entries are bought at Z ≤ −1, well below it.)
 
-Latch: stays until the user marks **Audited** with an outcome (*thesis intact* / *thesis broken*); never cleared by price recovery. After Audited, a close back above `peak × 0.85` re-arms and cancels any step. *Thesis broken* sets no step and is a LEGACY_EXIT trigger. The first report seen for a holding is a baseline only; a report during a pending audit is covered by it. AUDIT never generates a sell.
+Latch: stays until the user marks **Audited** with an outcome (*thesis intact* / *thesis broken*); never cleared by price recovery. After Audited, a close back above `peak × 0.85` re-arms and cancels any step. *Thesis broken* sets no step, **automatically sets `is_legacy = true`** on the holding (decision 2026-11-29: no adds from then on) and puts it in `LEGACY_EXIT` ("consider exit"); the sell decision stays with the user. The first report seen for a holding is a baseline only; a report during a pending audit is covered by it. AUDIT never generates a sell.
 
 Test vectors: FICO peak 706.50 → trigger 600.53; *intact* at 590.00 → step 501.50; *intact* at 500.00 → step 425.00. FICO report 2026-11-04 after close → sessions 11-05, 11-06, 11-09 → audit due on the 2026-11-09 close.
 
