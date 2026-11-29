@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -17,8 +17,8 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 2.1 | 0% layers, cash in denominator, Recovery State latch, Supabase JWT auth, security hardening | Done, verified 2026-11-22 |
 | 2.2 | Schema fixes from this spec: C3 liquidity rule, RECONCILIATION, OPENING_POSITION, asset type, Moat, Legacy flag, single-stock cap, status model, user_settings on signup | Done, 2026-11-29 |
 | 3a | FMP data layer: `fundamentals`, `daily_closes`, `symbol_price_stats` (Z-Score, 252-session close high), daily sync job | Done, verified 2026-11-29 (ZTS live) |
-| **3b** | **Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses** | **Next** |
-| 4 | Templates (3 presets) + onboarding | Planned |
+| 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
+| **4** | **Templates (3 presets) + onboarding** | **Next** |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
 ---
