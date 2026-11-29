@@ -7,6 +7,9 @@ Endpoints:
   GET  /me/metrics                      ui_pipeline_metrics rows (per asset)
   GET  /me/summary                      dashboard aggregate (layers, drift, alerts, cash)
   GET  /me/buying-power                 Golden Rule #1 read model
+  GET  /me/quality/value-zone           R2 gate check per Quality asset
+  GET  /me/quality/audits               audit log (?asset_id=)
+  POST /me/quality/{asset_id}/audit     mark a pending audit (thesis intact / broken)
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -15,6 +18,7 @@ Endpoints:
   POST /internal/sync/fundamentals      FMP fundamentals refresh (?force=, ?symbol=)
   POST /internal/sync/closes            FMP completed daily closes (?force=, ?symbol=)
   GET  /internal/fundamentals/{symbol}  stored fundamentals + price statistics
+  POST /internal/sync/quality           run the daily Quality job now
 
 The background scheduler runs the DSVE sync every SYNC_INTERVAL_SECONDS and
 attempts the weekly watermark job and the daily FMP jobs each cycle (all
@@ -26,7 +30,8 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
 from .auth import AuthenticatedUser, AuthError, authenticate
@@ -34,6 +39,7 @@ from .config import get_settings
 from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
+from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
 from .supabase_client import get_user_supabase
 
@@ -100,7 +106,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.3.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.4.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -116,7 +122,7 @@ if get_settings().cors_origins:
 # --------------------------------------------------------------------------- #
 @app.get("/ping")
 async def ping() -> dict:
-    return {"status": "ok", "service": "fortfolio-backend", "version": "2.3.0"}
+    return {"status": "ok", "service": "fortfolio-backend", "version": "2.4.0"}
 
 
 # --------------------------------------------------------------------------- #
@@ -135,6 +141,31 @@ async def my_summary(user: AuthenticatedUser = Depends(current_user)) -> dict:
 @app.get("/me/buying-power")
 async def my_buying_power(user: AuthenticatedUser = Depends(current_user)) -> dict:
     return await dsve.get_buying_power(get_user_supabase(user.access_token), user.user_id)
+
+
+class AuditMark(BaseModel):
+    outcome: str                 # THESIS_INTACT | THESIS_BROKEN
+    note: Optional[str] = None
+
+
+@app.get("/me/quality/value-zone")
+async def my_value_zone(user: AuthenticatedUser = Depends(current_user)) -> list:
+    return await get_value_zone(get_user_supabase(user.access_token), user.user_id)
+
+
+@app.get("/me/quality/audits")
+async def my_audits(asset_id: Optional[str] = Query(default=None),
+                    user: AuthenticatedUser = Depends(current_user)) -> list:
+    return await get_audits(get_user_supabase(user.access_token), user.user_id, asset_id)
+
+
+@app.post("/me/quality/{asset_id}/audit")
+async def my_mark_audit(asset_id: str, body: AuditMark = Body(...),
+                        user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await mark_audit(get_user_supabase(user.access_token), asset_id, body.outcome, body.note)
+    except QualityError as err:
+        raise HTTPException(status_code=err.status, detail=err.message) from err
 
 
 # --------------------------------------------------------------------------- #
@@ -190,3 +221,8 @@ async def trigger_closes(force: bool = Query(default=False),
 @app.get("/internal/fundamentals/{symbol}", dependencies=[Depends(require_api_key)])
 async def symbol_fundamentals(symbol: str) -> dict:
     return await market_sync.get_symbol_data(symbol.upper())
+
+
+@app.post("/internal/sync/quality", dependencies=[Depends(require_api_key)])
+async def trigger_quality() -> list:
+    return await run_daily_quality()

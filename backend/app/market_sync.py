@@ -22,6 +22,7 @@ from .fundamentals import (
     last_completed_us_session,
     not_covered_row,
 )
+from .quality import run_daily_quality
 from .supabase_client import get_supabase
 
 logger = logging.getLogger("fortfolio.market_sync")
@@ -180,7 +181,9 @@ class MarketSync:
             return {"skipped": "FMP_API_KEY not set"}
         closes = await self.sync_daily_closes()
         fundamentals = await self.sync_fundamentals()
-        return {"closes": closes, "fundamentals": fundamentals}
+        # Quality rules run after the data they read (self-guarded per session in SQL).
+        quality = await run_daily_quality()
+        return {"closes": closes, "fundamentals": fundamentals, "quality": quality}
 
     # ------------------------------------------------------------------ #
     async def get_symbol_data(self, symbol: str) -> Dict[str, Any]:
