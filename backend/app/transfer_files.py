@@ -75,6 +75,13 @@ INSTRUCTIONS = [
     ("currency", "One row per currency (USD, ILS)."),
     ("amount", "Cash balance at your broker. The broker credit line is NOT cash - do not include it."),
     ("", ""),
+    ("Log sheet", "Rules"),
+    ("written by Fortfolio", "Filled automatically on every export with the history of your imports and exports "
+                             "(date, kind, file name, summary). The permanent log is kept in Fortfolio itself and "
+                             "cannot be edited."),
+    ("on import", "The Log sheet is ignored on import - you do not need to fill or update it. Anything typed there "
+                  "is not read. For your own notes about a holding, keep them outside this file."),
+    ("", ""),
     ("Wording", "Fortfolio enforces your rules; it does not give investment advice. Every finding is a prompt "
                 "for your own decision."),
 ]

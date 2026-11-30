@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -18,7 +18,9 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 2.2 | Schema fixes from this spec: C3 liquidity rule, RECONCILIATION, OPENING_POSITION, asset type, Moat, Legacy flag, single-stock cap, status model, user_settings on signup | Done, 2026-11-29 |
 | 3a | FMP data layer: `fundamentals`, `daily_closes`, `symbol_price_stats` (Z-Score, 252-session close high), daily sync job | Done, verified 2026-11-29 (ZTS live) |
 | 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
-| **4** | **Templates (3 presets) + onboarding** | **Next** |
+| 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
+| **4b** | **Jake's real portfolio imported through the 4a flow; separate test user** | **Next** |
+| 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
 ---
@@ -182,6 +184,18 @@ Every stored price, peak and watermark is in **normalized local currency** (TASE
 - Daily closes, ≥ 504 completed sessions (Z-Score, 52-week close high, max close since a date)
 - Coverage: Starter = US symbols only. TASE holdings get no FMP fundamentals; their values come from the user.
 - Keys stay server-side (FastAPI). Commercial launch requires a provider license that allows redistribution.
+
+---
+
+## 11b. Templates, import and export (Phase 4a, approved 2026-11-30)
+
+- **Template switch** is allowed at any time. Holdings are never sold or moved; a holding whose layer drops to 0% gets `OVERWEIGHT_LOCK` (and a `ZERO_TARGET_LAYER` finding). Every switch is logged. Layers are written only by the template.
+- **Import** (workbook: Instructions / Holdings / Cash / Log, or CSV with `row_type`): validated first, then a **preview** that runs the whole import in a rolled-back transaction and shows layers vs target, holdings with data and status, and findings. Nothing is recorded until the user confirms; the commit is all-or-nothing.
+- Units 0 = watchlist asset. Stocks and ETFs: whole shares only. Unknown purchase date = import date (Quality peak from the 52-week close high).
+- **Opening cash** = DEPOSIT "Opening balance", only while the user has no cash history.
+- **Re-import never changes the ledger** (approved): a units difference is `UNITS_MISMATCH` (record a BUY / SELL), a cash difference is `CASH_MISMATCH` (record a RECONCILIATION). Registry fields (layer, type, Moat, Legacy) and new assets are updated.
+- **Export** uses the same layout, so a file can be edited and imported again; the Log sheet is written on export and ignored on import. The permanent import / export log is append-only.
+- A currency without an exchange rate is reported (`FX_MISSING`), never silently left out of the totals.
 
 ---
 

@@ -52,7 +52,8 @@ def test_template_layout():
     assert [c.value for c in wb["Holdings"][1]] == HOLDING_COLUMNS
     assert [c.value for c in wb["Cash"][1]] == ["currency", "amount"]
     assert len(wb["Holdings"].data_validations.dataValidation) == 5      # dropdowns
-    assert "avg_cost" in [wb["Instructions"].cell(r, 1).value for r in range(1, 40)]
+    first_col = [wb["Instructions"].cell(r, 1).value for r in range(1, 60)]
+    assert "avg_cost" in first_col and "Log sheet" in first_col and "on import" in first_col
     assert wb["Holdings"].max_row == 1                                    # no example rows to import by mistake
 
 
