@@ -1,0 +1,198 @@
+"""Phase 4a: templates, settings, import / export - thin backend layer.
+
+Business rules live in SQL (08_phase4a_templates_onboarding.sql). The backend
+parses files, enriches the preview with live market data, and calls the
+database as the signed-in user (RLS) - except for global market data
+(fx_rates, fundamentals, daily closes), which the service role writes.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from .config import get_settings
+from .fundamentals import is_fmp_covered
+from .market_data import market_data
+from .supabase_client import get_supabase
+from .transfer_files import ParsedFile, parse_upload
+
+logger = logging.getLogger("fortfolio.onboarding")
+
+TEMPLATES = ("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")
+SETTINGS_FIELDS = ("base_currency", "operational_cash_buffer", "operational_cash_buffer_currency",
+                   "credit_line_amount", "credit_line_currency", "single_stock_cap_pct",
+                   "overweight_tolerance_pct", "max_fee_erosion_pct", "drift_threshold_pct",
+                   "market_data_ttl_minutes")
+FEE_MARKETS = ("US", "TASE", "OTHER")
+
+# Database error prefix -> HTTP status
+DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLATE": 422}
+
+
+class OnboardingError(Exception):
+    def __init__(self, status: int, message: str, body: Any = None) -> None:
+        super().__init__(message)
+        self.status, self.message, self.body = status, message, body
+
+
+async def _db(fn):
+    return await asyncio.to_thread(fn)
+
+
+def _raise_db(err: Exception):
+    message = str(getattr(err, "message", None) or err)
+    for prefix, status in DB_ERRORS.items():
+        if message.startswith(prefix):
+            raise OnboardingError(status, message) from None
+    raise OnboardingError(400, message) from None
+
+
+async def _rpc(sb, name: str, params: Optional[dict] = None):
+    try:
+        result = await _db(lambda: sb.rpc(name, params or {}).execute())
+    except Exception as err:
+        _raise_db(err)
+    return result.data
+
+
+# --------------------------------------------------------------------------- #
+# Template / settings / status                                                #
+# --------------------------------------------------------------------------- #
+async def apply_template(sb_user, template: str) -> dict:
+    if template not in TEMPLATES:
+        raise OnboardingError(422, f"INVALID_TEMPLATE: choose one of {', '.join(TEMPLATES)}")
+    return await _rpc(sb_user, "fn_apply_template", {"p_template": template})
+
+
+async def get_settings_bundle(sb_user, user_id: str) -> dict:
+    settings = await _db(lambda: sb_user.table("user_settings").select("*").eq("user_id", user_id).execute().data)
+    fees = await _db(lambda: sb_user.table("fee_schedules").select("*").eq("user_id", user_id).execute().data)
+    return {"settings": settings[0] if settings else None, "fees": fees or []}
+
+
+async def update_settings(sb_user, user_id: str, changes: Dict[str, Any]) -> dict:
+    unknown = sorted(set(changes) - set(SETTINGS_FIELDS))
+    if unknown:
+        raise OnboardingError(422, f"Not editable here: {', '.join(unknown)}")
+    if not changes:
+        raise OnboardingError(422, "Nothing to update")
+    try:
+        await _db(lambda: sb_user.table("user_settings").update(changes).eq("user_id", user_id).execute())
+    except Exception as err:
+        _raise_db(err)
+    return await get_settings_bundle(sb_user, user_id)
+
+
+async def upsert_fees(sb_user, user_id: str, fees: List[Dict[str, Any]]) -> dict:
+    rows = []
+    for f in fees:
+        market = str(f.get("market", "")).upper()
+        if market not in FEE_MARKETS:
+            raise OnboardingError(422, f"market must be one of {', '.join(FEE_MARKETS)}")
+        rows.append({"user_id": user_id, "market": market,
+                     "fixed_fee": f.get("fixed_fee", 0), "rate_pct": f.get("rate_pct", 0),
+                     "min_fee": f.get("min_fee", 0), "fee_currency": str(f.get("fee_currency", "")).upper()})
+    try:
+        await _db(lambda: sb_user.table("fee_schedules").upsert(rows, on_conflict="user_id,market").execute())
+    except Exception as err:
+        _raise_db(err)
+    return await get_settings_bundle(sb_user, user_id)
+
+
+async def onboarding_status(sb_user) -> dict:
+    return await _rpc(sb_user, "fn_onboarding_status")
+
+
+async def portfolio_review(sb_user, user_id: str) -> dict:
+    return await _rpc(sb_user, "fn_portfolio_review", {"p_user": user_id})
+
+
+# --------------------------------------------------------------------------- #
+# Import                                                                      #
+# --------------------------------------------------------------------------- #
+def _data_symbol(h: dict) -> str:
+    return f"{h['ticker']}.TA" if h.get("exchange") == "TASE" else h["ticker"]
+
+
+async def _enrich_preview(parsed: ParsedFile, base_currency: str) -> Dict[str, Any]:
+    """Live quotes for the preview + global market data the review reads."""
+    notes: Dict[str, Any] = {"quotes_failed": [], "fx": [], "fmp": None}
+    holdings = [h for h in parsed.holdings if h.get("ticker")]
+
+    symbols = sorted({_data_symbol(h) for h in holdings})
+    quotes = await asyncio.gather(*(market_data.get_quote(s) for s in symbols), return_exceptions=True)
+    by_symbol = {}
+    for sym, q in zip(symbols, quotes):
+        if isinstance(q, Exception):
+            notes["quotes_failed"].append(sym)
+        else:
+            by_symbol[sym] = q
+    for h in holdings:
+        q = by_symbol.get(_data_symbol(h))
+        if q is not None:
+            h["raw_price"], h["raw_high_52w"] = q.price, q.high_52w
+
+    sb = get_supabase()
+    pairs = sorted({(h["currency"], base_currency) for h in holdings
+                    if h.get("currency") and h["currency"] != base_currency})
+    for src, dst in pairs:
+        try:
+            rate = await market_data.get_fx_rate(src, dst)
+            await _db(lambda s=src, d=dst, r=rate: sb.table("fx_rates").upsert({
+                "base_currency": s, "quote_currency": d, "rate": r,
+                "fetched_at": datetime.now(timezone.utc).isoformat()}).execute())
+            notes["fx"].append(f"{src}/{dst}")
+        except Exception as err:
+            logger.error("Preview FX %s/%s failed: %s", src, dst, err)
+
+    us_stocks = sorted({h["ticker"] for h in holdings
+                        if h.get("asset_type") == "STOCK" and h.get("exchange") != "TASE" and is_fmp_covered(h["ticker"])})
+    if us_stocks and get_settings().fmp_api_key:
+        from .market_sync import market_sync          # local import: avoids a cycle at startup
+        try:
+            await market_sync.sync_daily_closes(symbols=us_stocks)
+            await market_sync.sync_fundamentals(symbols=us_stocks)
+            notes["fmp"] = us_stocks
+        except Exception as err:
+            logger.error("Preview FMP sync failed: %s", err)
+    return notes
+
+
+async def import_file(sb_user, user_id: str, data: bytes, file_name: str, *, commit: bool) -> dict:
+    parsed = parse_upload(data, file_name)
+    if parsed.errors:
+        return {"ok": False, "dry_run": not commit, "errors": parsed.errors}
+
+    payload = parsed.payload(file_name)
+    notes: Dict[str, Any] = {}
+    if not commit:
+        bundle = await get_settings_bundle(sb_user, user_id)
+        base = (bundle["settings"] or {}).get("base_currency") or "ILS"
+        notes = await _enrich_preview(parsed, base)
+        payload = parsed.payload(file_name)            # now carries raw prices
+
+    result = await _rpc(sb_user, "fn_import_portfolio", {"p_payload": payload, "p_dry_run": not commit})
+
+    if commit and result and result.get("ok"):
+        # Bring the new holdings to live data right away, then review the real state.
+        from .dsve import dsve
+        from .market_sync import market_sync
+        from .quality import run_daily_quality
+        try:
+            await dsve.sync_market_data()
+            if get_settings().fmp_api_key:
+                await market_sync.run_daily()
+            else:
+                await run_daily_quality()
+        except Exception as err:
+            logger.error("Post-import sync failed: %s", err)
+        result["review"] = await portfolio_review(sb_user, user_id)
+    if notes:
+        result["market_data"] = notes
+    return result
+
+
+async def export_data(sb_user, file_name: str) -> dict:
+    return await _rpc(sb_user, "fn_export_portfolio", {"p_file_name": file_name})

@@ -36,3 +36,7 @@ Thumbs.db
 
 # Local archive (approved: archive stays outside the repo)
 Archive/
+
+# Personal portfolio files (imports / exports) - never commit
+*.xlsx
+*.csv

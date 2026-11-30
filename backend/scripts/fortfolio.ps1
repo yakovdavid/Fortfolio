@@ -1,0 +1,177 @@
+# Fortfolio - local command tool for templates, settings, import and export (Phase 4a).
+#
+# Requires the local server to be running (uvicorn app.main:app --port 8000).
+# Files are saved to / read from your Downloads folder by default.
+#
+# Usage (one action per run):
+#   $F = "C:\Users\Sivan\Documents\Fortfolio\backend\scripts\fortfolio.ps1"
+#   powershell -ExecutionPolicy Bypass -File $F -Action status
+#   powershell -ExecutionPolicy Bypass -File $F -Action template              (download the import template)
+#   powershell -ExecutionPolicy Bypass -File $F -Action settings
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-template -Template HYPER_QUALITY
+#   powershell -ExecutionPolicy Bypass -File $F -Action preview -File "C:\...\my_portfolio.xlsx"
+#   powershell -ExecutionPolicy Bypass -File $F -Action commit  -File "C:\...\my_portfolio.xlsx"
+#   powershell -ExecutionPolicy Bypass -File $F -Action review
+#   powershell -ExecutionPolicy Bypass -File $F -Action export [-Format csv]
+
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export")]
+    [string]$Action,
+    [string]$File = "",
+    [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
+    [string]$Template = "",
+    [ValidateSet("xlsx", "csv")]
+    [string]$Format = "xlsx"
+)
+
+$ErrorActionPreference = "Stop"
+$base = "http://localhost:8000"
+$downloads = Join-Path $env:USERPROFILE "Downloads"
+$envFile = Join-Path $PSScriptRoot "..\.env"
+
+if (-not (Test-Path $envFile)) { Write-Host "ERROR: backend\.env was not found." -ForegroundColor Red; exit 1 }
+$settings = @{}
+Get-Content $envFile | ForEach-Object {
+    if ($_ -match '^\s*([A-Z_]+)\s*=\s*(.*)\s*$') { $settings[$Matches[1]] = $Matches[2].Trim() }
+}
+foreach ($name in @("SUPABASE_URL", "SUPABASE_ANON_KEY")) {
+    if (-not $settings[$name]) { Write-Host "ERROR: $name is missing in backend\.env." -ForegroundColor Red; exit 1 }
+}
+try { Invoke-RestMethod -Uri "$base/ping" -TimeoutSec 5 | Out-Null } catch {
+    Write-Host "ERROR: the local Fortfolio server is not running." -ForegroundColor Red
+    Write-Host "Start it in another terminal: .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000"
+    exit 1
+}
+if ($Action -in @("preview", "commit")) {
+    if (-not $File -or -not (Test-Path $File)) {
+        Write-Host "ERROR: give the file to import with -File ""full path"" (the file was not found)." -ForegroundColor Red; exit 1
+    }
+}
+if ($Action -eq "set-template" -and -not $Template) {
+    Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
+}
+
+# ---- Sign in ----
+$email = Read-Host "Fortfolio user e-mail"
+$securePassword = Read-Host "Password (hidden)" -AsSecureString
+$password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword))
+try {
+    $body = @{ email = $email; password = $password } | ConvertTo-Json
+    $session = Invoke-RestMethod -Method Post -Uri "$($settings['SUPABASE_URL'])/auth/v1/token?grant_type=password" `
+        -Headers @{ apikey = $settings["SUPABASE_ANON_KEY"] } -ContentType "application/json" -Body $body
+} catch {
+    Write-Host "ERROR: sign-in failed. Check the e-mail and password." -ForegroundColor Red; exit 1
+} finally { $password = $null }
+$auth = @{ Authorization = "Bearer $($session.access_token)" }
+
+function Call($method, $path, $bodyObj = $null) {
+    try {
+        if ($null -ne $bodyObj) {
+            return Invoke-RestMethod -Method $method -Uri "$base$path" -Headers $auth -ContentType "application/json" `
+                -Body ($bodyObj | ConvertTo-Json -Depth 6) -TimeoutSec 300
+        }
+        return Invoke-RestMethod -Method $method -Uri "$base$path" -Headers $auth -TimeoutSec 300
+    } catch {
+        Write-Host "ERROR calling $path" -ForegroundColor Red
+        Write-Host $_.ErrorDetails.Message
+        exit 1
+    }
+}
+
+function Show-Review($review) {
+    if ($null -eq $review) { return }
+    $t = $review.totals
+    Write-Host ""
+    Write-Host "Template: $($review.template)   Base currency: $($review.base_currency)" -ForegroundColor Cyan
+    Write-Host ("Portfolio: {0:N2}   Invested: {1:N2}   Cash: {2:N2} ({3}%)" -f `
+        $t.portfolio_value_base, $t.invested_value_base, $t.cash_base, $t.cash_weight_pct)
+    foreach ($layer in $review.layers) {
+        Write-Host ""
+        Write-Host ("== {0}: target {1}% | actual {2}% | drift {3} points" -f `
+            $layer.layer_code, $layer.target_pct, $layer.actual_pct, $layer.drift_pct) -ForegroundColor Cyan
+        foreach ($h in $layer.holdings) {
+            $zone = if ($h.value_zone) { " | quality: $($h.value_zone)" } else { "" }
+            $roic = if ($null -ne $h.roic_ttm_pct) { " | ROIC $($h.roic_ttm_pct)%" } else { "" }
+            Write-Host ("   {0,-9} units {1,-9} price {2,-10} weight {3,6}% | {4}{5}{6}" -f `
+                $h.ticker, $h.units, $h.price, $h.weight_pct, $h.defense_status, $roic, $zone)
+        }
+    }
+}
+
+function Show-Findings($title, $findings) {
+    $list = @($findings)
+    if ($list.Count -eq 0) { return }
+    Write-Host ""
+    Write-Host "$title ($($list.Count)):" -ForegroundColor Yellow
+    foreach ($f in $list) {
+        $color = if ($f.level -eq "WARN") { "Yellow" } else { "Gray" }
+        Write-Host ("   [{0}] {1}" -f $f.level, $f.message) -ForegroundColor $color
+    }
+}
+
+function Upload($commit) {
+    $name = Split-Path $File -Leaf
+    $path = if ($commit) { "/me/import/commit" } else { "/me/import/preview" }
+    $uri = "$base${path}?filename=$([uri]::EscapeDataString($name))"
+    try {
+        return Invoke-RestMethod -Method Post -Uri $uri -Headers $auth -InFile $File `
+            -ContentType "application/octet-stream" -TimeoutSec 300
+    } catch {
+        Write-Host "ERROR uploading the file" -ForegroundColor Red
+        Write-Host $_.ErrorDetails.Message
+        exit 1
+    }
+}
+
+switch ($Action) {
+    "status" { (Call "Get" "/me/onboarding") | ConvertTo-Json -Depth 6 }
+    "settings" { (Call "Get" "/me/settings") | ConvertTo-Json -Depth 6 }
+    "set-template" {
+        $r = Call "Post" "/me/template" @{ template = $Template }
+        Write-Host "Template set: $($r.template) (previous: $($r.previous))" -ForegroundColor Green
+        $r.layers | ConvertTo-Json
+    }
+    "template" {
+        $out = Join-Path $downloads "fortfolio_template.xlsx"
+        Invoke-WebRequest -Uri "$base/me/import/template" -Headers $auth -OutFile $out | Out-Null
+        Write-Host "Template saved: $out" -ForegroundColor Green
+    }
+    "export" {
+        $out = Join-Path $downloads ("fortfolio_export_{0}.{1}" -f (Get-Date -Format "yyyyMMdd_HHmm"), $Format)
+        Invoke-WebRequest -Uri "$base/me/export?format=$Format" -Headers $auth -OutFile $out | Out-Null
+        Write-Host "Export saved: $out" -ForegroundColor Green
+    }
+    "review" { $rv = Call "Get" "/me/portfolio/review"; Show-Review $rv; Show-Findings "Findings" $rv.findings }
+    "preview" {
+        $r = Upload $false
+        if (-not $r.ok) { Show-Findings "The file has errors - nothing was recorded" ($r.errors | ForEach-Object {
+            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); exit 1 }
+        Write-Host "PREVIEW ONLY - nothing was recorded." -ForegroundColor Green
+        $c = $r.counts
+        Write-Host ("Would record: {0} new assets, {1} updated, {2} opening positions, {3} opening cash rows" -f `
+            $c.assets_created, $c.assets_updated, $c.opening_positions, $c.opening_cash_rows)
+        if (@($r.market_data.quotes_failed).Count -gt 0) {
+            Write-Host "No live price for: $($r.market_data.quotes_failed -join ', ')" -ForegroundColor Yellow
+        }
+        Show-Review $r.review
+        Show-Findings "Import findings" $r.import_findings
+        Show-Findings "Portfolio findings" $r.review.findings
+        Write-Host ""
+        Write-Host "If this looks right, run the same command with -Action commit." -ForegroundColor Green
+    }
+    "commit" {
+        $answer = Read-Host "This RECORDS the file in your Fortfolio ledger. Type YES to continue"
+        if ($answer -ne "YES") { Write-Host "Cancelled - nothing was recorded."; exit 0 }
+        $r = Upload $true
+        if (-not $r.ok) { Show-Findings "The file has errors - nothing was recorded" ($r.errors | ForEach-Object {
+            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); exit 1 }
+        $c = $r.counts
+        Write-Host ("Recorded: {0} new assets, {1} updated, {2} opening positions, {3} opening cash rows" -f `
+            $c.assets_created, $c.assets_updated, $c.opening_positions, $c.opening_cash_rows) -ForegroundColor Green
+        Show-Review $r.review
+        Show-Findings "Import findings" $r.import_findings
+        Show-Findings "Portfolio findings" $r.review.findings
+    }
+}

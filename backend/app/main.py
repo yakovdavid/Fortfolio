@@ -10,6 +10,16 @@ Endpoints:
   GET  /me/quality/value-zone           R2 gate check per Quality asset
   GET  /me/quality/audits               audit log (?asset_id=)
   POST /me/quality/{asset_id}/audit     mark a pending audit (thesis intact / broken)
+  GET  /me/onboarding                   onboarding steps and completion
+  POST /me/template                     apply a template {"template": ...}
+  GET  /me/settings                     settings + fee schedules
+  PUT  /me/settings                     update liquidity / cap / fee-erosion settings
+  PUT  /me/fees                         upsert fee schedules per market
+  GET  /me/portfolio/review             layers, holdings, findings
+  GET  /me/import/template              download the import template (.xlsx)
+  POST /me/import/preview?filename=     upload a file (raw body) -> preview, nothing recorded
+  POST /me/import/commit?filename=      upload the same file -> record (all-or-nothing)
+  GET  /me/export?format=xlsx|csv       download the portfolio in the template layout
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -26,11 +36,12 @@ self-guarded: weekday / completed-session / once-per-day checks).
 """
 import asyncio
 import hmac
+from datetime import datetime, timezone
 import logging
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -39,8 +50,11 @@ from .config import get_settings
 from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
+from .onboarding import (OnboardingError, apply_template, export_data, get_settings_bundle,
+                         import_file, onboarding_status, portfolio_review, update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
+from .transfer_files import build_export_csv, build_export_xlsx, build_template
 from .supabase_client import get_user_supabase
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -106,13 +120,13 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.4.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.5.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=get_settings().cors_origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -122,7 +136,7 @@ if get_settings().cors_origins:
 # --------------------------------------------------------------------------- #
 @app.get("/ping")
 async def ping() -> dict:
-    return {"status": "ok", "service": "fortfolio-backend", "version": "2.4.0"}
+    return {"status": "ok", "service": "fortfolio-backend", "version": "2.5.0"}
 
 
 # --------------------------------------------------------------------------- #
@@ -166,6 +180,114 @@ async def my_mark_audit(asset_id: str, body: AuditMark = Body(...),
         return await mark_audit(get_user_supabase(user.access_token), asset_id, body.outcome, body.note)
     except QualityError as err:
         raise HTTPException(status_code=err.status, detail=err.message) from err
+
+
+# --------------------------------------------------------------------------- #
+# Phase 4a: templates, settings, import / export                              #
+# --------------------------------------------------------------------------- #
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _http(err: OnboardingError) -> HTTPException:
+    return HTTPException(status_code=err.status, detail=err.message)
+
+
+def _download(data: bytes, media_type: str, file_name: str) -> Response:
+    return Response(content=data, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{file_name}"'})
+
+
+class TemplateChoice(BaseModel):
+    template: str
+
+
+@app.get("/me/onboarding")
+async def my_onboarding(user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await onboarding_status(get_user_supabase(user.access_token))
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.post("/me/template")
+async def my_template(body: TemplateChoice, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await apply_template(get_user_supabase(user.access_token), body.template)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/settings")
+async def my_settings(user: AuthenticatedUser = Depends(current_user)) -> dict:
+    return await get_settings_bundle(get_user_supabase(user.access_token), user.user_id)
+
+
+@app.put("/me/settings")
+async def my_settings_update(changes: dict = Body(...), user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await update_settings(get_user_supabase(user.access_token), user.user_id, changes)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/fees")
+async def my_fees(fees: list = Body(...), user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await upsert_fees(get_user_supabase(user.access_token), user.user_id, fees)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/portfolio/review")
+async def my_review(user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await portfolio_review(get_user_supabase(user.access_token), user.user_id)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/import/template")
+async def my_import_template(user: AuthenticatedUser = Depends(current_user)) -> Response:
+    return _download(build_template(), XLSX_MEDIA, "fortfolio_template.xlsx")
+
+
+async def _upload(request: Request, filename: str, user: AuthenticatedUser, commit: bool) -> dict:
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=422, detail="Empty upload: send the file as the request body")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File too large (max 2 MB)")
+    try:
+        return await import_file(get_user_supabase(user.access_token), user.user_id, data, filename, commit=commit)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.post("/me/import/preview")
+async def my_import_preview(request: Request, filename: str = Query(...),
+                            user: AuthenticatedUser = Depends(current_user)) -> dict:
+    return await _upload(request, filename, user, commit=False)
+
+
+@app.post("/me/import/commit")
+async def my_import_commit(request: Request, filename: str = Query(...),
+                           user: AuthenticatedUser = Depends(current_user)) -> dict:
+    return await _upload(request, filename, user, commit=True)
+
+
+@app.get("/me/export")
+async def my_export(format: str = Query(default="xlsx", pattern="^(xlsx|csv)$"),
+                    user: AuthenticatedUser = Depends(current_user)) -> Response:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+    file_name = f"fortfolio_export_{stamp}.{format}"
+    try:
+        export = await export_data(get_user_supabase(user.access_token), file_name)
+    except OnboardingError as err:
+        raise _http(err) from err
+    if format == "csv":
+        return _download(build_export_csv(export), "text/csv; charset=utf-8", file_name)
+    return _download(build_export_xlsx(export), XLSX_MEDIA, file_name)
 
 
 # --------------------------------------------------------------------------- #

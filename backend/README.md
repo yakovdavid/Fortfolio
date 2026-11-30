@@ -90,6 +90,16 @@ The daily job runs after the FMP sync: peak since entry, DRAWDOWN / STEP / POST_
 audit triggers with a latch, cleared only by marking the audit. "Thesis broken" sets the
 holding to Legacy (no adds) and LEGACY_EXIT. Nothing ever sells automatically.
 
+## Templates, settings, import / export (Phase 4a)
+
+- Templates: `POST /me/template` writes the three layers (users never edit layers directly; every switch is logged).
+- Import: one workbook layout (Instructions / Holdings / Cash / Log) or CSV with `row_type`.
+  `preview` runs the whole import inside a rolled-back transaction and returns the portfolio review
+  (layers vs target, holdings with data and status, findings); `commit` records it all-or-nothing.
+  Units already in the ledger are never changed by a file (UNITS_MISMATCH / CASH_MISMATCH findings).
+- Export: the same layout, so a file can be edited and imported again; the Log sheet travels with it.
+- Command tool: `scripts/fortfolio.ps1 -Action status|template|settings|set-template|preview|commit|review|export`.
+
 ## Tests
 
 ```bash
