@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules; 4b purchase-date fix; inbox triage 2026-12-02).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -20,6 +20,7 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
 | 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
 | **4b** | **Jake's real portfolio imported through the 4a flow; separate test user** | **Next** |
+| 4d *(proposed)* | Inbox rule fixes before the UI: CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend), CR-006 sector cap (if approved) | *Open - needs approval* |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
@@ -199,6 +200,14 @@ Every stored price, peak and watermark is in **normalized local currency** (TASE
 
 ---
 
+## 11c. Purchase date (Phase 4b fix, 2026-12-02)
+
+- A holding imported without a purchase date is flagged; only then does the Quality peak start from the 52-week close high. A known date with no completed close since then starts from the entry price (no false AUDIT for a stock bought far below its 52-week high).
+- The user can set the first purchase date later. The ledger row is never edited: the date is stored in the position profile, the Quality peak is recalculated from it, a DRAWDOWN audit raised from the placeholder peak is re-evaluated, and every change is logged. Export shows the date empty while it is unknown.
+- Exchange spellings from brokers are accepted on import (AMEX / NYSE Arca = ARCA).
+
+---
+
 ## 12. Product wording (regulatory)
 
 Fortfolio is a portfolio **rule-enforcement engine**, not investment advice. No "Buy"/"Sell" recommendations; use rule language ("Allowed by rule", "Blocked by rule: …", "Target allocation gap identified"). Every alert is a prompt for the user's own decision.
@@ -208,6 +217,21 @@ Fortfolio is a portfolio **rule-enforcement engine**, not investment advice. No 
 ## 13. Per-user data vs product defaults
 
 Moat ratings, Legacy flags, fee values, the credit line amount and the watchlist are user data. Jake's values (e.g. MA/V Wide; DE, ECL, LIN, AMT, WM, FICO, ADBE, INTU Narrow; DE and ECL Legacy) are never seeded into the product.
+
+---
+
+## 14. Open items from the inbox (triaged 2026-12-02)
+
+Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built yet.
+
+| CR | Item | Status | Phase |
+|---|---|---|---|
+| CR-002 | **Borderline review** (approved 2026-11-27, missing from R2): ROIC TTM within +/- `borderline_band_pts` (default 3.0, user setting) of the floor that applies (template floor; 8% for Legacy) adds `BORDERLINE_REVIEW` to `active_alerts`. Does not change the pass/fail outcome. User marks "Reviewed" with a note (latch, logged like AUDIT). Show the FMP TTM value and the last annual value side by side. | Open | 4d (state) + 5 (UI) |
+| CR-003 | **Fundamental data anomaly** `DATA_SUSPECT` (alert; rules keep running, UI marks the value): TTM invested capital vs last annual > 50% apart; ROIC TTM vs last annual ROIC > 10 points; ROIC TTM moved > 5 points between refreshes without a new report. Thresholds are parameters; every event logged; clears when checks pass or the user marks "Reviewed". | Open | 4d (refresh checks) + 5 (UI) |
+| CR-004 | **Needs rating**: Moat `UNRATED` with every data gate passing -> classification `NEEDS_RATING` (not Invalidated). Invalidated = a data gate fails (ROIC, Capital Light) or Moat `NONE`. Needs rating can never be Value Zone; optional alert when it passes all price gates. Supersedes the R2 classification text when built. | Open | 4d |
+| CR-005 | **Layer guard**: adding an asset to a layer with 0% target warns and suggests the right layer; a held ticker defaults to its layer; mismatch warning; card shows the layer's rule set; move between layers. Backend: finding for watchlist assets in a 0% layer. FAQ entries (knowledge center, Hebrew first). | Open | 4d (backend finding) + 5 (UI) + knowledge center |
+| CR-001 | **Portfolio Pulse** (movement report: market vs FX effect, contributions, concentration, rule proximity, events, rule verdict). | Needs decision: default schedule, benchmark | 5 |
+| CR-006 | **Sector / theme concentration cap** (purchase lock like R6, `SECTOR_LOCK` / `THEME_LOCK`). | Needs decision: default sector cap, theme tags in MVP or later | 4d (sector) / post-MVP (themes) - proposed |
 
 ---
 

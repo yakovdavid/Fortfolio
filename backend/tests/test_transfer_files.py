@@ -129,3 +129,9 @@ def test_hebrew_windows_csv_encoding():
            "HOLDING,DE,NYSE,QUALITY,STOCK,USD,2,560.61,,NARROW,כן,\n"
     parsed = parse_csv(text.encode("cp1255"))
     assert parsed.errors == [] and parsed.holdings[0]["is_legacy"] is True
+
+
+def test_broker_exchange_spellings():
+    data = _wb_bytes([["VOO", "AMEX", "CORE", "ETF", "USD", 93, 682.27, None, None, None],
+                      ["SCHD", "NYSE Arca", "CORE", "ETF", "USD", 5, 30.98, None, None, None]])
+    assert [h["exchange"] for h in parse_xlsx(data).holdings] == ["ARCA", "ARCA"]

@@ -42,6 +42,12 @@ _ALIASES = {"layer_code": "layer", "is_legacy": "legacy", "type": "asset_type",
             "average_cost": "avg_cost", "avg_price": "avg_cost", "date": "purchase_date",
             "symbol": "ticker", "quantity": "units"}
 
+# Broker spellings of the same venue -> the Fortfolio exchange code
+_EXCHANGE_ALIASES = {"AMEX": "ARCA", "NYSEARCA": "ARCA", "NYSE ARCA": "ARCA", "NYSE_ARCA": "ARCA",
+                     "NYSEAMERICAN": "ARCA", "NYSE AMERICAN": "ARCA", "BATS": "ARCA", "CBOE": "ARCA",
+                     "NASDAQGS": "NASDAQ", "NASDAQGM": "NASDAQ", "NASDAQCM": "NASDAQ", "NMS": "NASDAQ",
+                     "TLV": "TASE", "TA": "TASE"}
+
 _TRUE = {"YES", "Y", "TRUE", "1", "כן"}
 _FALSE = {"NO", "N", "FALSE", "0", "לא"}
 
@@ -59,7 +65,7 @@ INSTRUCTIONS = [
     ("", ""),
     ("Holdings column", "Rules"),
     ("ticker", "Required. US: the symbol (MA, VOO, BRK-B). TASE: the security number without .TA (5127527)."),
-    ("exchange", "Required. " + ", ".join(EXCHANGES) + "."),
+    ("exchange", "Required. " + ", ".join(EXCHANGES) + ". Broker spellings are accepted: AMEX / NYSE Arca = ARCA."),
     ("layer", "Required. " + ", ".join(LAYERS) + "."),
     ("asset_type", "Required. " + ", ".join(ASSET_TYPES) + ". Single stocks are capped at 5% of the portfolio."),
     ("currency", "Required. 3 letters: USD, ILS. TASE assets are ILS."),
@@ -167,6 +173,7 @@ def _bool(value: Any, row: int, errors: list) -> Optional[bool]:
 
 def _holding(rec: dict, row: int, errors: list) -> Optional[dict]:
     exchange = _upper(rec.get("exchange"))
+    exchange = _EXCHANGE_ALIASES.get(exchange, exchange)
     ticker = _upper(rec.get("ticker"))
     if ticker and exchange == "TASE" and ticker.endswith(".TA"):
         ticker = ticker[:-3]

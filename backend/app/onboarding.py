@@ -28,7 +28,8 @@ SETTINGS_FIELDS = ("base_currency", "operational_cash_buffer", "operational_cash
 FEE_MARKETS = ("US", "TASE", "OTHER")
 
 # Database error prefix -> HTTP status
-DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLATE": 422}
+DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLATE": 422,
+             "ASSET_NOT_FOUND": 404, "NOT_HELD": 409, "INVALID_DATE": 422}
 
 
 class OnboardingError(Exception):
@@ -192,6 +193,17 @@ async def import_file(sb_user, user_id: str, data: bytes, file_name: str, *, com
     if notes:
         result["market_data"] = notes
     return result
+
+
+async def set_purchase_date(sb_user, asset_id: str, purchase_date: str) -> dict:
+    """Set a holding's first purchase date later; recalculates the Quality peak (09)."""
+    return await _rpc(sb_user, "fn_set_purchase_date", {"p_asset": asset_id, "p_date": purchase_date})
+
+
+async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:
+    rows = await _db(lambda: sb_user.table("portfolio_assets").select("asset_id")
+                     .eq("user_id", user_id).eq("ticker", ticker.upper().strip()).execute().data)
+    return rows[0]["asset_id"] if rows else None
 
 
 async def export_data(sb_user, file_name: str) -> dict:

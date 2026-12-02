@@ -13,16 +13,19 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action commit  -File "C:\...\my_portfolio.xlsx"
 #   powershell -ExecutionPolicy Bypass -File $F -Action review
 #   powershell -ExecutionPolicy Bypass -File $F -Action export [-Format csv]
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-date -Ticker INTU -Date 2026-11-28
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export")]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
     [string]$Template = "",
     [ValidateSet("xlsx", "csv")]
-    [string]$Format = "xlsx"
+    [string]$Format = "xlsx",
+    [string]$Ticker = "",
+    [string]$Date = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,6 +50,9 @@ if ($Action -in @("preview", "commit")) {
     if (-not $File -or -not (Test-Path $File)) {
         Write-Host "ERROR: give the file to import with -File ""full path"" (the file was not found)." -ForegroundColor Red; exit 1
     }
+}
+if ($Action -eq "set-date" -and (-not $Ticker -or $Date -notmatch '^\d{4}-\d{2}-\d{2}$')) {
+    Write-Host "ERROR: add -Ticker INTU -Date 2026-11-28 (date as YYYY-MM-DD)" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-template" -and -not $Template) {
     Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
@@ -142,6 +148,14 @@ switch ($Action) {
         $out = Join-Path $downloads ("fortfolio_export_{0}.{1}" -f (Get-Date -Format "yyyyMMdd_HHmm"), $Format)
         Invoke-WebRequest -Uri "$base/me/export?format=$Format" -Headers $auth -OutFile $out | Out-Null
         Write-Host "Export saved: $out" -ForegroundColor Green
+    }
+    "set-date" {
+        $r = Call "Put" "/me/positions/$Ticker/purchase-date" @{ date = $Date }
+        Write-Host ("{0}: purchase date {1} -> {2}" -f $r.ticker, $r.old_date, $r.new_date) -ForegroundColor Green
+        if ($null -ne $r.new_peak) {
+            Write-Host ("Quality peak since entry: {0} -> {1}" -f $r.old_peak, $r.new_peak)
+            if ($r.quality_job.audit_latched) { Write-Host "AUDIT required on this holding (real drawdown from the recalculated peak)." -ForegroundColor Yellow }
+        }
     }
     "review" { $rv = Call "Get" "/me/portfolio/review"; Show-Review $rv; Show-Findings "Findings" $rv.findings }
     "preview" {

@@ -20,6 +20,7 @@ Endpoints:
   POST /me/import/preview?filename=     upload a file (raw body) -> preview, nothing recorded
   POST /me/import/commit?filename=      upload the same file -> record (all-or-nothing)
   GET  /me/export?format=xlsx|csv       download the portfolio in the template layout
+  PUT  /me/positions/{ticker}/purchase-date   set a first purchase date later {"date": "YYYY-MM-DD"}
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -50,8 +51,9 @@ from .config import get_settings
 from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
-from .onboarding import (OnboardingError, apply_template, export_data, get_settings_bundle,
-                         import_file, onboarding_status, portfolio_review, update_settings, upsert_fees)
+from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
+                         import_file, onboarding_status, portfolio_review, set_purchase_date,
+                         update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
 from .transfer_files import build_export_csv, build_export_xlsx, build_template
@@ -202,6 +204,10 @@ class TemplateChoice(BaseModel):
     template: str
 
 
+class PurchaseDate(BaseModel):
+    date: str   # YYYY-MM-DD
+
+
 @app.get("/me/onboarding")
 async def my_onboarding(user: AuthenticatedUser = Depends(current_user)) -> dict:
     try:
@@ -348,3 +354,16 @@ async def symbol_fundamentals(symbol: str) -> dict:
 @app.post("/internal/sync/quality", dependencies=[Depends(require_api_key)])
 async def trigger_quality() -> list:
     return await run_daily_quality()
+
+
+@app.put("/me/positions/{ticker}/purchase-date")
+async def my_purchase_date(ticker: str, body: PurchaseDate,
+                           user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await find_asset(sb_user, user.user_id, ticker)
+    if asset_id is None:
+        raise HTTPException(status_code=404, detail=f"ASSET_NOT_FOUND: {ticker.upper()} is not in your portfolio")
+    try:
+        return await set_purchase_date(sb_user, asset_id, body.date)
+    except OnboardingError as err:
+        raise _http(err) from err
