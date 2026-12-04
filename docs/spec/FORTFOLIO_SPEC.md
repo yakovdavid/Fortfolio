@@ -19,8 +19,8 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 3a | FMP data layer: `fundamentals`, `daily_closes`, `symbol_price_stats` (Z-Score, 252-session close high), daily sync job | Done, verified 2026-11-29 (ZTS live) |
 | 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
 | 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
-| **4b** | **Jake's real portfolio imported through the 4a flow; separate test user** | **Next** |
-| 4d | Inbox rule fixes before the UI: CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend finding), CR-006 sector cap | Approved 2026-12-02, after 4b |
+| 4b | Jake's real portfolio imported through the 4a flow (13 holdings + opening cash, 2026-12-04; matches IBI within intraday price / FX timing); separate test user; purchase-date fix (09) | Done, 2026-12-04 |
+| **4d** | **Inbox rule fixes before the UI:** CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend finding), CR-006 industry cap, CR-007 fund price | **Next (plan to approve)** |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
