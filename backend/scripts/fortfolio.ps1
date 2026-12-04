@@ -45,8 +45,9 @@ $settings = @{}
 Get-Content $envFile | ForEach-Object {
     if ($_ -match '^\s*([A-Z_]+)\s*=\s*(.*)\s*$') { $settings[$Matches[1]] = $Matches[2].Trim() }
 }
-foreach ($name in @("SUPABASE_URL", "SUPABASE_ANON_KEY")) {
-    if (-not $settings[$name]) { Write-Host "ERROR: $name is missing in backend\.env." -ForegroundColor Red; exit 1 }
+# Note: PowerShell variable names ignore case - never reuse a parameter name ($Name, $File...) here.
+foreach ($requiredKey in @("SUPABASE_URL", "SUPABASE_ANON_KEY")) {
+    if (-not $settings[$requiredKey]) { Write-Host "ERROR: $requiredKey is missing in backend\.env." -ForegroundColor Red; exit 1 }
 }
 try { Invoke-RestMethod -Uri "$base/ping" -TimeoutSec 5 | Out-Null } catch {
     Write-Host "ERROR: the local Fortfolio server is not running." -ForegroundColor Red
@@ -141,9 +142,9 @@ function Show-Findings($title, $findings) {
 }
 
 function Upload($commit) {
-    $name = Split-Path $File -Leaf
+    $fileName = Split-Path $File -Leaf
     $path = if ($commit) { "/me/import/commit" } else { "/me/import/preview" }
-    $uri = "$base${path}?filename=$([uri]::EscapeDataString($name))"
+    $uri = "$base${path}?filename=$([uri]::EscapeDataString($fileName))"
     try {
         return Invoke-RestMethod -Method Post -Uri $uri -Headers $auth -InFile $File `
             -ContentType "application/octet-stream" -TimeoutSec 300
