@@ -40,3 +40,6 @@ Archive/
 # Personal portfolio files (imports / exports) - never commit
 *.xlsx
 *.csv
+
+# Personal folder (portfolio files and reports) - never commit
+personal/
