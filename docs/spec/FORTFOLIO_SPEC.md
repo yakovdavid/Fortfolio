@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules; 4b purchase-date fix; inbox triage 2026-12-02).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules; 4b purchase-date fix; inbox triage 2026-12-02; backlog §15).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -20,7 +20,7 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
 | 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
 | **4b** | **Jake's real portfolio imported through the 4a flow; separate test user** | **Next** |
-| 4d *(proposed)* | Inbox rule fixes before the UI: CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend), CR-006 sector cap (if approved) | *Open - needs approval* |
+| 4d | Inbox rule fixes before the UI: CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend finding), CR-006 sector cap | Approved 2026-12-02, after 4b |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
@@ -230,8 +230,41 @@ Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built 
 | CR-003 | **Fundamental data anomaly** `DATA_SUSPECT` (alert; rules keep running, UI marks the value): TTM invested capital vs last annual > 50% apart; ROIC TTM vs last annual ROIC > 10 points; ROIC TTM moved > 5 points between refreshes without a new report. Thresholds are parameters; every event logged; clears when checks pass or the user marks "Reviewed". | Open | 4d (refresh checks) + 5 (UI) |
 | CR-004 | **Needs rating**: Moat `UNRATED` with every data gate passing -> classification `NEEDS_RATING` (not Invalidated). Invalidated = a data gate fails (ROIC, Capital Light) or Moat `NONE`. Needs rating can never be Value Zone; optional alert when it passes all price gates. Supersedes the R2 classification text when built. | Open | 4d |
 | CR-005 | **Layer guard**: adding an asset to a layer with 0% target warns and suggests the right layer; a held ticker defaults to its layer; mismatch warning; card shows the layer's rule set; move between layers. Backend: finding for watchlist assets in a 0% layer. FAQ entries (knowledge center, Hebrew first). | Open | 4d (backend finding) + 5 (UI) + knowledge center |
-| CR-001 | **Portfolio Pulse** (movement report: market vs FX effect, contributions, concentration, rule proximity, events, rule verdict). | Needs decision: default schedule, benchmark | 5 |
-| CR-006 | **Sector / theme concentration cap** (purchase lock like R6, `SECTOR_LOCK` / `THEME_LOCK`). | Needs decision: default sector cap, theme tags in MVP or later | 4d (sector) / post-MVP (themes) - proposed |
+| CR-001 | **Portfolio Pulse** (movement report: market vs FX effect, contributions, concentration, rule proximity, events, rule verdict; formulas and test vector in the inbox). Decided 2026-12-02: default schedule daily after the US close, off on weekends (user can change: off / daily / weekly / monthly); no benchmark line in MVP (post-MVP: the user's template-weighted benchmark). | Open | 5 |
+| CR-006 | **Industry concentration cap** (decided 2026-12-02, amended 2026-12-03): single stocks grouped by FMP `industry` (sector for display only; per-asset user override, logged; no industry = "Unclassified" group, flagged) <= `sector_cap_pct_of_layer` of their layer's value, **default 40%**, user-adjustable within 25-60% (tightening immediate; loosening needs a confirmation that lists what unlocks, logged append-only; never retroactive). Applies only when the layer holds >= `concentration_min_holdings` (default 3) single stocks; ETFs / funds excluded. Purchase lock only: `SECTOR_LOCK` in `buy_lock` (precedence LEGACY_NO_ADD > CAP_LOCK > SECTOR_LOCK > OVERWEIGHT_LOCK); a BUY whose post-trade share > cap is a soft-rule rejection (override reason allowed). Never a forced sell. Dry run on the real portfolio shown before go-live. **Theme tags**: post-MVP. | Open | 4d (industry cap) / post-MVP (themes) |
+| CR-007 | **Price source for Israeli mutual funds** (Yahoo has none; daily NAV vs the 15-minute rule). Options in the inbox. | Needs decision | 4d |
+
+---
+
+## 15. Backlog (deferred items) and where things are documented
+
+**Deferred items** - nothing here is in scope until its stage; kept so nothing is lost.
+
+| Item | Source | Stage |
+|---|---|---|
+| Theme tags + `THEME_LOCK` (user-defined themes, e.g. "AI disruption risk") | CR-006 | Post-MVP |
+| Benchmark line in Portfolio Pulse (user's template-weighted benchmark) | CR-001 | Post-MVP |
+| Moat Evidence level B: AI-written qualitative moat analysis (API key, cost per run, advice-free wording) | 4c discussion 2026-11-30 | Post-MVP |
+| Moat Evidence level A: quantitative moat indicators + suggested rating | 4c | Separate approval |
+| Alerts system: catalog (rules, rule-based opportunities, allocation, calendar, data, account / security), per-alert subscription and channel (in-app, push, e-mail) | 2026-11-30 | Phase 5 |
+| Rebalance (> 2.5 points) and Core Shield | §4 | Post-MVP (FTRE) |
+| Trade Journal and other non-MVP screens | 2026-11-18 | Post-MVP |
+| Hebrew version of the import file instructions | 4a | Phase 5 (with UI localization) |
+| Licensed market-data feed allowing redistribution (replaces Yahoo / FMP Starter for live prices) | §11 | Business-plan stage |
+| Leaked-password protection (Supabase Pro) | security advisor | Before launch |
+| Production Supabase project in an EU region | 2026-11-20 | Before launch |
+| AI-agent company around Fortfolio; software house | `claude/parking-lot.md` PL-1, PL-2 | After Phase 5 / after Fortfolio |
+
+**Where things are documented**
+
+| What | Where |
+|---|---|
+| Product rules, phases, decisions (canonical, replaces the old PRD) | this spec: `docs/spec/FORTFOLIO_SPEC.md` in the repo, mirrored as project doc `claude/fortfolio-spec.md` |
+| Change requests from the Analyst chat and their triage | project doc `claude/fortfolio-inbox.md` |
+| Ideas for after Fortfolio | project doc `claude/parking-lot.md` |
+| Rule handoff and Pipeline fixes (history) | project docs `claude/pipeline-to-fortfolio-rule-updates.md`, `claude/pipeline-fixes-backlog.md` |
+| What each database change does | header comment of every migration in `database/` (01 ... 09) and its test file in `database/tests/` |
+| Backend endpoints, jobs, how to run | `backend/README.md` and the endpoint list at the top of `backend/app/main.py` |
 
 ---
 

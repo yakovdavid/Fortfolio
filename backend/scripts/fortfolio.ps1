@@ -14,10 +14,14 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action review
 #   powershell -ExecutionPolicy Bypass -File $F -Action export [-Format csv]
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-date -Ticker INTU -Date 2026-11-28
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-setting -Name operational_cash_buffer -Value 300
+#
+# preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
+# (a readable .txt and the raw .json) - that folder is never committed to GitHub.
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date")]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -25,11 +29,14 @@ param(
     [ValidateSet("xlsx", "csv")]
     [string]$Format = "xlsx",
     [string]$Ticker = "",
-    [string]$Date = ""
+    [string]$Date = "",
+    [string]$Name = "",
+    [string]$Value = ""
 )
 
 $ErrorActionPreference = "Stop"
 $base = "http://localhost:8000"
+$reports = Join-Path $PSScriptRoot "..\..\personal\reports"
 $downloads = Join-Path $env:USERPROFILE "Downloads"
 $envFile = Join-Path $PSScriptRoot "..\.env"
 
@@ -53,6 +60,9 @@ if ($Action -in @("preview", "commit")) {
 }
 if ($Action -eq "set-date" -and (-not $Ticker -or $Date -notmatch '^\d{4}-\d{2}-\d{2}$')) {
     Write-Host "ERROR: add -Ticker INTU -Date 2026-11-28 (date as YYYY-MM-DD)" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-setting" -and (-not $Name -or $Value -eq "")) {
+    Write-Host "ERROR: add -Name <setting> -Value <value>, e.g. -Name operational_cash_buffer -Value 300" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-template" -and -not $Template) {
     Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
@@ -84,6 +94,19 @@ function Call($method, $path, $bodyObj = $null) {
         Write-Host $_.ErrorDetails.Message
         exit 1
     }
+}
+
+function Start-Report($kind) {
+    New-Item -ItemType Directory -Force -Path $reports | Out-Null
+    $script:reportBase = Join-Path (Resolve-Path $reports) ("{0}_{1}" -f $kind, (Get-Date -Format "yyyyMMdd_HHmmss"))
+    Start-Transcript -Path "$($script:reportBase).txt" | Out-Null
+}
+
+function Stop-Report($result) {
+    Stop-Transcript | Out-Null
+    $result | ConvertTo-Json -Depth 12 | Out-File -Encoding utf8 "$($script:reportBase).json"
+    Write-Host ""
+    Write-Host "Full result saved: $($script:reportBase).txt (and .json)" -ForegroundColor Green
 }
 
 function Show-Review($review) {
@@ -157,11 +180,21 @@ switch ($Action) {
             if ($r.quality_job.audit_latched) { Write-Host "AUDIT required on this holding (real drawdown from the recalculated peak)." -ForegroundColor Yellow }
         }
     }
-    "review" { $rv = Call "Get" "/me/portfolio/review"; Show-Review $rv; Show-Findings "Findings" $rv.findings }
+    "review" {
+        $rv = Call "Get" "/me/portfolio/review"
+        Start-Report "review"; Show-Review $rv; Show-Findings "Findings" $rv.findings; Stop-Report $rv
+    }
+    "set-setting" {
+        $num = 0.0
+        $val = if ([double]::TryParse($Value, [ref]$num)) { $num } else { $Value }
+        $r = Call "Put" "/me/settings" @{ $Name = $val }
+        Write-Host "Saved: $Name = $($r.settings.$Name)" -ForegroundColor Green
+    }
     "preview" {
         $r = Upload $false
+        Start-Report "preview"
         if (-not $r.ok) { Show-Findings "The file has errors - nothing was recorded" ($r.errors | ForEach-Object {
-            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); exit 1 }
+            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); Stop-Report $r; exit 1 }
         Write-Host "PREVIEW ONLY - nothing was recorded." -ForegroundColor Green
         $c = $r.counts
         Write-Host ("Would record: {0} new assets, {1} updated, {2} opening positions, {3} opening cash rows" -f `
@@ -174,18 +207,21 @@ switch ($Action) {
         Show-Findings "Portfolio findings" $r.review.findings
         Write-Host ""
         Write-Host "If this looks right, run the same command with -Action commit." -ForegroundColor Green
+        Stop-Report $r
     }
     "commit" {
         $answer = Read-Host "This RECORDS the file in your Fortfolio ledger. Type YES to continue"
         if ($answer -ne "YES") { Write-Host "Cancelled - nothing was recorded."; exit 0 }
         $r = Upload $true
+        Start-Report "commit"
         if (-not $r.ok) { Show-Findings "The file has errors - nothing was recorded" ($r.errors | ForEach-Object {
-            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); exit 1 }
+            [pscustomobject]@{ level = "ERROR"; message = ("row {0} {1}: {2}" -f $_.row, $_.field, $_.message) } }); Stop-Report $r; exit 1 }
         $c = $r.counts
         Write-Host ("Recorded: {0} new assets, {1} updated, {2} opening positions, {3} opening cash rows" -f `
             $c.assets_created, $c.assets_updated, $c.opening_positions, $c.opening_cash_rows) -ForegroundColor Green
         Show-Review $r.review
         Show-Findings "Import findings" $r.import_findings
         Show-Findings "Portfolio findings" $r.review.findings
+        Stop-Report $r
     }
 }
