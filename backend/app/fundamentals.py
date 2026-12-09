@@ -167,6 +167,69 @@ def report_dates(earnings: Iterable[dict], today: date) -> ReportDates:
 # --------------------------------------------------------------------------- #
 # Fundamentals row                                                            #
 # --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class AnnualMetrics:
+    invested_capital: Optional[float]
+    roic_pct: Optional[float]
+    period_end: Optional[date]
+
+
+def invested_capital_ttm(key_metrics_ttm: Any) -> Optional[float]:
+    return _num(_first(key_metrics_ttm).get("investedCapitalTTM"))
+
+
+def annual_metrics(key_metrics_annual: Any) -> AnnualMetrics:
+    """Latest fiscal year from /stable/key-metrics?period=annual."""
+    rows = _latest_annual(key_metrics_annual if isinstance(key_metrics_annual, list) else [key_metrics_annual], 1)
+    if not rows:
+        return AnnualMetrics(None, None, None)
+    r = rows[0]
+    roic = _num(r.get("returnOnInvestedCapital"))
+    return AnnualMetrics(_num(r.get("investedCapital")),
+                         None if roic is None else round(roic * 100, 4),
+                         _parse_date(r.get("date")))
+
+
+def classification(profile: Any) -> tuple[Optional[str], Optional[str]]:
+    """(sector, industry) from /stable/profile (CR-006: the cap groups by industry)."""
+    p = _first(profile)
+    sector = (p.get("sector") or "").strip() or None
+    industry = (p.get("industry") or "").strip() or None
+    return sector, industry
+
+
+SUSPECT_IC_GAP = "IC_TTM_VS_ANNUAL"
+SUSPECT_ROIC_GAP = "ROIC_TTM_VS_ANNUAL"
+SUSPECT_ROIC_JUMP = "ROIC_JUMP_WITHOUT_REPORT"
+
+
+def data_suspect_reasons(
+    *,
+    ic_ttm: Optional[float],
+    ic_annual: Optional[float],
+    roic_ttm_pct: Optional[float],
+    roic_annual_pct: Optional[float],
+    prev_roic_ttm_pct: Optional[float],
+    prev_last_report: Optional[str],
+    last_report: Optional[str],
+    ic_gap_pct: float = 50.0,
+    roic_gap_pts: float = 10.0,
+    roic_jump_pts: float = 5.0,
+) -> list[str]:
+    """CR-003 checks. A missing input never raises a flag (nothing to compare)."""
+    reasons = []
+    if ic_ttm is not None and ic_annual is not None and ic_annual > 0:
+        if abs(ic_ttm - ic_annual) / ic_annual * 100 > ic_gap_pct:
+            reasons.append(SUSPECT_IC_GAP)
+    if roic_ttm_pct is not None and roic_annual_pct is not None:
+        if abs(roic_ttm_pct - roic_annual_pct) > roic_gap_pts:
+            reasons.append(SUSPECT_ROIC_GAP)
+    if roic_ttm_pct is not None and prev_roic_ttm_pct is not None and last_report == prev_last_report:
+        if abs(roic_ttm_pct - prev_roic_ttm_pct) > roic_jump_pts:
+            reasons.append(SUSPECT_ROIC_JUMP)
+    return reasons
+
+
 REQUIRED_FIELDS = ("roic_ttm_pct", "pe_ttm", "pe_5y_avg", "capex_to_revenue_3y", "capex_to_ocf_3y")
 
 
@@ -178,11 +241,15 @@ def build_fundamentals_row(
     annual_ratios: Iterable[dict],
     earnings: Iterable[dict],
     today: date,
+    key_metrics_annual: Any = None,
+    profile: Any = None,
 ) -> dict:
     """One `fundamentals` table row. status OK only when every rule input is known."""
     annual = list(annual_ratios or [])
     cl = capital_light_3y(annual)
     rd = report_dates(earnings, today)
+    am = annual_metrics(key_metrics_annual or [])
+    sector, industry = classification(profile or [])
     row = {
         "symbol": symbol,
         "roic_ttm_pct": roic_ttm_pct(key_metrics_ttm),
@@ -192,6 +259,12 @@ def build_fundamentals_row(
         "capex_to_ocf_3y": cl.capex_to_ocf,
         "last_report_date": rd.last_report.isoformat() if rd.last_report else None,
         "next_report_date": rd.next_report.isoformat() if rd.next_report else None,
+        "invested_capital_ttm": invested_capital_ttm(key_metrics_ttm),
+        "invested_capital_annual": am.invested_capital,
+        "roic_annual_pct": am.roic_pct,
+        "annual_period_end": am.period_end.isoformat() if am.period_end else None,
+        "sector": sector,
+        "industry": industry,
     }
     missing = [f for f in REQUIRED_FIELDS if row[f] is None]
     row["status"] = "PARTIAL" if missing else "OK"
@@ -205,6 +278,9 @@ def not_covered_row(symbol: str) -> dict:
         "roic_ttm_pct": None, "pe_ttm": None, "pe_5y_avg": None,
         "capex_to_revenue_3y": None, "capex_to_ocf_3y": None,
         "last_report_date": None, "next_report_date": None,
+        "invested_capital_ttm": None, "invested_capital_annual": None, "roic_annual_pct": None,
+        "annual_period_end": None, "sector": None, "industry": None,
+        "data_suspect": False, "suspect_reasons": None, "suspect_since": None,
         "status": "NOT_COVERED",
         "status_detail": "Data provider plan covers US listings only",
     }

@@ -17,6 +17,7 @@ from .config import get_settings
 from .fmp import FMPError, FMPNotConfigured, fmp
 from .fundamentals import (
     build_fundamentals_row,
+    data_suspect_reasons,
     completed_closes,
     is_fmp_covered,
     last_completed_us_session,
@@ -70,8 +71,13 @@ class MarketSync:
 
         today_utc = _utcnow().date()
         existing = await _db(lambda: (
-            sb.table("fundamentals").select("symbol,fetched_at,status").in_("symbol", symbols).execute().data
+            sb.table("fundamentals")
+              .select("symbol,fetched_at,status,roic_ttm_pct,last_report_date,data_suspect,suspect_reasons,suspect_since")
+              .in_("symbol", symbols).execute().data
         )) or []
+        previous = {r["symbol"]: r for r in existing}
+        settings = get_settings()
+        events: List[dict] = []
         fresh = {
             r["symbol"] for r in existing
             if r.get("status") in ("OK", "PARTIAL", "NOT_COVERED")
@@ -88,11 +94,13 @@ class MarketSync:
                 report["not_covered"].append(symbol)
                 continue
             try:
-                km, rt, annual, earn = await asyncio.gather(
+                km, rt, annual, earn, km_annual, profile = await asyncio.gather(
                     fmp.key_metrics_ttm(symbol),
                     fmp.ratios_ttm(symbol),
                     fmp.ratios_annual(symbol),
                     fmp.earnings(symbol),
+                    fmp.key_metrics_annual(symbol),
+                    fmp.profile(symbol),
                 )
             except FMPNotConfigured:
                 raise
@@ -104,7 +112,32 @@ class MarketSync:
             row = build_fundamentals_row(
                 symbol, key_metrics_ttm=km, ratios_ttm=rt,
                 annual_ratios=annual or [], earnings=earn or [], today=today_utc,
+                key_metrics_annual=km_annual or [], profile=profile or [],
             )
+            prev = previous.get(symbol) or {}
+            reasons = data_suspect_reasons(
+                ic_ttm=row["invested_capital_ttm"], ic_annual=row["invested_capital_annual"],
+                roic_ttm_pct=row["roic_ttm_pct"], roic_annual_pct=row["roic_annual_pct"],
+                prev_roic_ttm_pct=prev.get("roic_ttm_pct"),
+                prev_last_report=prev.get("last_report_date"), last_report=row["last_report_date"],
+                ic_gap_pct=settings.suspect_ic_gap_pct, roic_gap_pts=settings.suspect_roic_gap_pts,
+                roic_jump_pts=settings.suspect_roic_jump_pts,
+            )
+            was_suspect = bool(prev.get("data_suspect"))
+            row["data_suspect"] = bool(reasons)
+            row["suspect_reasons"] = reasons or None
+            row["suspect_since"] = (prev.get("suspect_since") if was_suspect and reasons else
+                                    (_utcnow().isoformat() if reasons else None))
+            if reasons and (not was_suspect or sorted(reasons) != sorted(prev.get("suspect_reasons") or [])):
+                events.append({"symbol": symbol, "kind": "SUSPECT", "reasons": reasons, "details": {
+                    k: row[k] for k in ("roic_ttm_pct", "roic_annual_pct", "invested_capital_ttm",
+                                        "invested_capital_annual", "annual_period_end", "last_report_date")}
+                    | {"prev_roic_ttm_pct": prev.get("roic_ttm_pct")}})
+            elif was_suspect and not reasons:
+                events.append({"symbol": symbol, "kind": "CLEARED", "reasons": None,
+                               "details": {"roic_ttm_pct": row["roic_ttm_pct"]}})
+            if reasons:
+                report.setdefault("data_suspect", []).append({"symbol": symbol, "reasons": reasons})
             rows.append(row)
             report["updated"].append({"symbol": symbol, "status": row["status"]})
 
@@ -114,6 +147,8 @@ class MarketSync:
                 r["fetched_at"] = now_iso
                 r["source"] = "FMP"
             await _db(lambda: sb.table("fundamentals").upsert(rows, on_conflict="symbol").execute())
+        if events:
+            await _db(lambda: sb.table("fundamentals_events").insert(events).execute())
 
         report["finished_at"] = _utcnow().isoformat()
         return report

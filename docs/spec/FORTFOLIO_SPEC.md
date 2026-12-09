@@ -1,7 +1,7 @@
 # Fortfolio 2.0 — Unified Specification
 
 **Status:** canonical. Supersedes every earlier spec where they conflict (Master PRD, system_context.md, config.json, architecture_decisions.md, Where-do-I-stand, Pipeline docs).
-**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules; 4b purchase-date fix; inbox triage 2026-12-02; backlog §15).
+**Last updated:** 2026-11-29 (rule handoff from Pipeline P1–P13 + decisions C1–C3, D1–D2; Phase 3 split 3a/3b; thesis-broken outcome; Phase 3 done; Phase 4a rules; 4b purchase-date fix; inbox triage 2026-12-02 / 12-09; 4e approved 2026-12-09; backlog §15; UX principle §16).
 **Owner:** Jake (product decisions). Every rule below is an approved decision unless marked *Open*.
 
 Phase discipline applies: this document defines *what* the system does; each section is tagged with the phase that implements it. Nothing here authorizes coding ahead of the current phase.
@@ -20,7 +20,9 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 3b | Quality rules: Value Zone gate check, peak since entry, AUDIT latch / step / post-earnings, audit log, DEGRADATION and LEGACY_EXIT statuses | Done, verified 2026-11-29 (ZTS rollback scenario on Supabase) |
 | 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
 | 4b | Jake's real portfolio imported through the 4a flow (13 holdings + opening cash, 2026-12-04; matches IBI within intraday price / FX timing); separate test user; purchase-date fix (09) | Done, 2026-12-04 |
-| **4d** | **Inbox rule fixes before the UI:** CR-002 borderline review, CR-003 data anomaly, CR-004 Needs rating, CR-005 layer guard (backend finding), CR-006 industry cap, CR-007 fund price | **Next (plan to approve)** |
+| 4d-1 | Data: fund price source + manual price + daily-NAV freshness (CR-007), fundamentals anomaly inputs and industry (CR-003 / CR-006 data) - migration 10 | Done, verified 2026-12-09 (rollback scenario on Supabase; live server: 5127527 priced from Bizportal, 246.39 agorot = 2.4639 ILS, as of 2026-12-09) |
+| **4d-2** | **Rules:** CR-002 borderline review, CR-003 alert in views + review, CR-004 Needs rating, CR-005 layer finding, CR-006 industry cap + `SECTOR_LOCK`, CR-008 band columns | **Next** |
+| 4e | Money routing, in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | Approved 2026-12-09, after 4d-2 |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
@@ -114,8 +116,8 @@ Storage (C1): current state (peak, latch, next level) in `risk_profiles`; every 
 |---|---|---|
 | **R6 — Single-stock cap** | A single stock (asset type `STOCK`; not ETF, index fund or mutual fund) ≤ **5%** of the denominator (§5). Purchase lock only: `CAP_LOCK` when current weight ≥ 5%; a BUY whose post-trade weight > 5% is rejected (exactly 5.00% allowed; the fee reduces the denominator). Enforced in the ledger trigger like zero margin. | 2.2 |
 | Overweight lock | A layer above its target by more than 1 point → no buys in that layer | 5 |
-| Rebalance | Only when a layer's absolute drift > 2.5 points | Post-MVP (FTRE) |
-| Core Shield | Core deficit > 5 points → no buys in other layers | Post-MVP (FTRE) |
+| Rebalance | Only when a layer's absolute drift > 2.5 points | Post-MVP |
+| Core Shield | Core deficit > 5 points → no buys in other layers (`CORE_SHIELD_LOCK` in `buy_lock` on Satellite / Quality; never a sell; the daily cash plan routes to Core first) | 4e (moved into MVP 2026-12-09) |
 
 ---
 
@@ -233,6 +235,11 @@ Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built 
 | CR-001 | **Portfolio Pulse** (movement report: market vs FX effect, contributions, concentration, rule proximity, events, rule verdict; formulas and test vector in the inbox). Decided 2026-12-02: default schedule daily after the US close, off on weekends (user can change: off / daily / weekly / monthly); no benchmark line in MVP (post-MVP: the user's template-weighted benchmark). | Open | 5 |
 | CR-006 | **Industry concentration cap** (decided 2026-12-02, amended 2026-12-03): single stocks grouped by FMP `industry` (sector for display only; per-asset user override, logged; no industry = "Unclassified" group, flagged) <= `sector_cap_pct_of_layer` of their layer's value, **default 40%**, user-adjustable within 25-60% (tightening immediate; loosening needs a confirmation that lists what unlocks, logged append-only; never retroactive). Applies only when the layer holds >= `concentration_min_holdings` (default 3) single stocks; ETFs / funds excluded. Purchase lock only: `SECTOR_LOCK` in `buy_lock` (precedence LEGACY_NO_ADD > CAP_LOCK > SECTOR_LOCK > OVERWEIGHT_LOCK); a BUY whose post-trade share > cap is a soft-rule rejection (override reason allowed). Never a forced sell. Dry run on the real portfolio shown before go-live. **Theme tags**: post-MVP. | Open | 4d (industry cap) / post-MVP (themes) |
 | CR-007 | **Price source for Israeli mutual funds** (decided 2026-12-04: A + B). Yahoo lists no Israeli mutual funds: DSVE prices TASE `MUTUAL_FUND` assets from Bizportal (ported from Pipeline; interim source like Yahoo, replaced by a licensed feed at the business-plan stage), with a user-entered manual price (value + date, shown as manual) as fallback. Freshness for `MUTUAL_FUND`: the price belongs to the latest TASE trading day (or the previous one before that day's NAV is published), not 15 minutes; GR3 unchanged for other assets. Agorot / 100 exactly once. | Open | 4d |
+| CR-008 | **Z price band** (display only, no change to R2): on every Quality card show `price_at_z_minus_1 = mean_504 - std_504` (the Value Zone price gate) and the % distance from the current price; info line `mean_504 - 2 x std_504` ("deep discount, verify thesis"); 20-session drift of mean / std; the gate price on the Phase 5 trade screen. Leaving the Value Zone is an ordinary event with a reason label (price above the gate / average drifted down / other rule failed), never an alert of its own. Behind a "details" tap (§16). FAQ: "How low can Z go?", "When does a stock leave the Value Zone?". | Open | 4d-2 (band columns in the Value Zone view) + 5 (UI, drift history) |
+| CR-009 | **Deep-discount entry review** (value-trap guard): Value Zone candidate with Z <= -2.0 or drawdown from the 52-week high >= 40% -> `ENTRY_REVIEW_REQUIRED`; a BUY needs a logged review (cause of the drop, Moat re-confirmed, ROIC trend checked), valid 90 days / until the next report / until a further 15% fall. Soft rule. Decided 2026-12-09: defaults accepted (user range Z -1.5 to -3.0, drawdown 25-60%, changes logged). | Open | 4e |
+| CR-010 | **UX principle: progressive disclosure** - see §16. | Open | 5 (design constraint) |
+| CR-011 | **Daily cash plan** while buying power >= the minimum trade. Decided 2026-12-09: built in 4e after CR-012 and CR-009; Core Shield in MVP; **wording (§12): the plan lists the trades allowed by the user's rules, ordered by the layer / bucket gap they close, with the constitution's price ceiling (CR-008 gate) - never a "recommended" limit price; the user picks.** Verdicts DEPLOY / CORE_ONLY / HOLD_CASH / WAIT_DEPOSIT, one stored plan per day (append-only). | Open | 4e + 5 (UI / notifications) |
+| CR-012 | **Core sub-allocation** (decided 2026-12-09): explicit per-asset exposure fields `exposure_bucket` (US_EQUITY / INTL_EQUITY / BONDS / HOME_EQUITY / LOCAL_BONDS), `underlying_region`, `benchmark`, trading currency (FX and fees only) - user-editable, logged; **exposure is never inferred from the listing suffix or the trading currency**; an unclassified asset is "Needs classification" and excluded from routing. Per-user `core_sub_targets` by bucket (presets: Global three-fund 60/30/10, US-tilted 70/20/10, Equity only 75/25, Cautious 45/20/35; or a guarded custom split, logged, never retroactive). One preferred fund per bucket receives new money; each Core deposit goes 100% to the bucket with the largest shortfall (one trade, no sells); tie-breaker: shortfalls closer than 0.5 point -> larger relative shortfall (shortfall / target) -> preset order. No targets set -> largest Core holding, with a "Core targets not set" prompt. Timing engines (FTRE / ASO / BPE) rejected for MVP. Test vector: 65/25/10 vs 75.3/19.8/4.9 -> BND. Import template gains the exposure columns. | Open | 4e (proposed) |
 
 ---
 
@@ -247,7 +254,8 @@ Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built 
 | Moat Evidence level B: AI-written qualitative moat analysis (API key, cost per run, advice-free wording) | 4c discussion 2026-11-30 | Post-MVP |
 | Moat Evidence level A: quantitative moat indicators + suggested rating | 4c | Separate approval |
 | Alerts system: catalog (rules, rule-based opportunities, allocation, calendar, data, account / security), per-alert subscription and channel (in-app, push, e-mail) | 2026-11-30 | Phase 5 |
-| Rebalance (> 2.5 points) and Core Shield | §4 | Post-MVP (FTRE) |
+| Rebalance (> 2.5 points) | §4 | Post-MVP (Core Shield moved to 4e) |
+| Timing tilts inside Core (FTRE: deepest below 52-week high; ASO: CAPE / equity risk premium; BPE: VOO-RSP breadth) - optional, clearly labelled | CR-012 amendment (rejected for MVP) | Post-MVP, if ever |
 | Trade Journal and other non-MVP screens | 2026-11-18 | Post-MVP |
 | Hebrew version of the import file instructions | 4a | Phase 5 (with UI localization) |
 | Licensed market-data feed allowing redistribution (replaces Yahoo / FMP Starter for live prices) | §11 | Business-plan stage |
@@ -265,6 +273,18 @@ Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built 
 | Rule handoff and Pipeline fixes (history) | project docs `claude/pipeline-to-fortfolio-rule-updates.md`, `claude/pipeline-fixes-backlog.md` |
 | What each database change does | header comment of every migration in `database/` (01 ... 09) and its test file in `database/tests/` |
 | Backend endpoints, jobs, how to run | `backend/README.md` and the endpoint list at the top of `backend/app/main.py` |
+
+---
+
+## 16. UX principle: progressive disclosure (Phase 5, from CR-010)
+
+1. **Three levels per asset.** Level 1 (card face): name, one plain-Hebrew status word, the one number that matters for that status, at most one action. Level 2 (tap): the rule checklist with values in plain words. Level 3 ("details"): formulas, price bands (CR-008), history, data sources and dates.
+2. **One "why?" button** on every status, lock and alert: a 2-3 sentence explanation linked to the matching FAQ.
+3. **Home screen budget:** at most 3 items that need a decision, by severity; everything else one tap away.
+4. **Plain language** with the term in parentheses on first use; built-in glossary; no mixed-language sentences.
+5. **Simple / expert switch:** advanced metrics (Z, std, CapEx ratios, invested capital) hidden by default.
+6. **Avoid Pipeline's lessons:** layer confusion (CR-005), "Invalidated" for unrated data (CR-004), raw English badges, many numbers on a collapsed card.
+7. **Process:** every Phase 5 screen gets a one-page content inventory (what appears at each level), reviewed by Jake before it is built, then a usability check on Jake's real portfolio.
 
 ---
 

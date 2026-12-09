@@ -15,13 +15,14 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action export [-Format csv]
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-date -Ticker INTU -Date 2026-11-28
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-setting -Name operational_cash_buffer -Value 300
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-price -Ticker 5127527 -Value 2.513 -Date 2026-12-04
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting")]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -61,6 +62,9 @@ if ($Action -in @("preview", "commit")) {
 }
 if ($Action -eq "set-date" -and (-not $Ticker -or $Date -notmatch '^\d{4}-\d{2}-\d{2}$')) {
     Write-Host "ERROR: add -Ticker INTU -Date 2026-11-28 (date as YYYY-MM-DD)" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-price" -and (-not $Ticker -or $Value -eq "" -or $Date -notmatch '^\d{4}-\d{2}-\d{2}$')) {
+    Write-Host "ERROR: add -Ticker 5127527 -Value 2.513 -Date 2026-12-04 (price in shekels, date as YYYY-MM-DD)" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-setting" -and (-not $Name -or $Value -eq "")) {
     Write-Host "ERROR: add -Name <setting> -Value <value>, e.g. -Name operational_cash_buffer -Value 300" -ForegroundColor Red; exit 1
@@ -184,6 +188,11 @@ switch ($Action) {
     "review" {
         $rv = Call "Get" "/me/portfolio/review"
         Start-Report "review"; Show-Review $rv; Show-Findings "Findings" $rv.findings; Stop-Report $rv
+    }
+    "set-price" {
+        $r = Call "Put" "/me/positions/$Ticker/manual-price" @{ price = [double]$Value; date = $Date }
+        Write-Host ("{0}: manual price {1} ILS as of {2}" -f $r.ticker, $r.price, $r.price_date) -ForegroundColor Green
+        if ($r.stale) { Write-Host "Note: this date is older than the previous trading day, so the price still shows as not up to date." -ForegroundColor Yellow }
     }
     "set-setting" {
         $num = 0.0

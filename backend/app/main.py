@@ -21,6 +21,7 @@ Endpoints:
   POST /me/import/commit?filename=      upload the same file -> record (all-or-nothing)
   GET  /me/export?format=xlsx|csv       download the portfolio in the template layout
   PUT  /me/positions/{ticker}/purchase-date   set a first purchase date later {"date": "YYYY-MM-DD"}
+  PUT  /me/positions/{ticker}/manual-price    mutual fund price fallback {"price": 2.513, "date": "YYYY-MM-DD"}
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -52,7 +53,7 @@ from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
 from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
-                         import_file, onboarding_status, portfolio_review, set_purchase_date,
+                         import_file, onboarding_status, portfolio_review, set_manual_price, set_purchase_date,
                          update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
@@ -122,7 +123,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.5.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.6.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -138,7 +139,7 @@ if get_settings().cors_origins:
 # --------------------------------------------------------------------------- #
 @app.get("/ping")
 async def ping() -> dict:
-    return {"status": "ok", "service": "fortfolio-backend", "version": "2.5.0"}
+    return {"status": "ok", "service": "fortfolio-backend", "version": "2.6.0"}
 
 
 # --------------------------------------------------------------------------- #
@@ -206,6 +207,11 @@ class TemplateChoice(BaseModel):
 
 class PurchaseDate(BaseModel):
     date: str   # YYYY-MM-DD
+
+
+class ManualPrice(BaseModel):
+    price: float  # shekels per unit (not agorot)
+    date: str     # YYYY-MM-DD: the trading day the price belongs to
 
 
 @app.get("/me/onboarding")
@@ -365,5 +371,18 @@ async def my_purchase_date(ticker: str, body: PurchaseDate,
         raise HTTPException(status_code=404, detail=f"ASSET_NOT_FOUND: {ticker.upper()} is not in your portfolio")
     try:
         return await set_purchase_date(sb_user, asset_id, body.date)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/positions/{ticker}/manual-price")
+async def my_manual_price(ticker: str, body: ManualPrice,
+                          user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await find_asset(sb_user, user.user_id, ticker)
+    if asset_id is None:
+        raise HTTPException(status_code=404, detail=f"ASSET_NOT_FOUND: {ticker.upper()} is not in your portfolio")
+    try:
+        return await set_manual_price(sb_user, asset_id, body.price, body.date)
     except OnboardingError as err:
         raise _http(err) from err

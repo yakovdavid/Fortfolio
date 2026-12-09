@@ -24,6 +24,7 @@ import yfinance as yf
 
 from .cache import SingleFlightTTLCache
 from .config import get_settings
+from .tase_funds import NotAMutualFundError, UnsupportedFundCurrencyError, fetch_fund_price, fund_number
 
 logger = logging.getLogger("fortfolio.market_data")
 
@@ -38,6 +39,7 @@ class Quote:
     high_52w: Optional[float]    # RAW provider price
     currency: Optional[str]      # 'ILA' = Agorot on TASE
     fetched_at: str              # ISO 8601 UTC
+    source: str = "MARKET"       # MARKET (Yahoo) | BIZPORTAL (Israeli mutual funds, CR-007)
 
 
 def is_tase_symbol(symbol: str) -> bool:
@@ -139,9 +141,32 @@ class MarketDataService:
         self._semaphore = asyncio.Semaphore(settings.quote_concurrency)
 
     async def get_quote(self, symbol: str) -> Quote:
-        async def fetch() -> Quote:
+        async def yahoo() -> Quote:
             async with self._semaphore:
                 return await asyncio.to_thread(_fetch_quote_sync, symbol)
+
+        async def fetch() -> Quote:
+            number = fund_number(symbol)
+            if number is None:
+                return await yahoo()
+            # 7-digit TASE number: Israeli mutual fund first (Yahoo has none),
+            # Yahoo when Bizportal says it is a stock / ETF (CR-007).
+            try:
+                async with self._semaphore:
+                    price, high = await fetch_fund_price(number)
+                return Quote(symbol=symbol, price=price, high_52w=high, currency="ILA",
+                             fetched_at=datetime.now(timezone.utc).isoformat(), source="BIZPORTAL")
+            except NotAMutualFundError:
+                return await yahoo()
+            except UnsupportedFundCurrencyError:
+                raise
+            except Exception as fund_err:   # network / page change: fund or stock is unknown
+                logger.warning("Bizportal failed for %s (%s); trying Yahoo", symbol, fund_err)
+                try:
+                    return await yahoo()
+                except Exception as yahoo_err:
+                    raise RuntimeError(f"Bizportal failed ({fund_err}); Yahoo also failed ({yahoo_err})") from None
+
         return await self._cache.get_or_fetch(f"quote:{symbol}", fetch)
 
     async def get_fx_rate(self, base: str, quote: str) -> float:

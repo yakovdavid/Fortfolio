@@ -29,7 +29,8 @@ FEE_MARKETS = ("US", "TASE", "OTHER")
 
 # Database error prefix -> HTTP status
 DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLATE": 422,
-             "ASSET_NOT_FOUND": 404, "NOT_HELD": 409, "INVALID_DATE": 422}
+             "ASSET_NOT_FOUND": 404, "NOT_HELD": 409, "INVALID_DATE": 422,
+             "NOT_A_FUND": 409, "INVALID_PRICE": 422, "AUTOMATIC_PRICE_NEWER": 409}
 
 
 class OnboardingError(Exception):
@@ -198,6 +199,11 @@ async def import_file(sb_user, user_id: str, data: bytes, file_name: str, *, com
 async def set_purchase_date(sb_user, asset_id: str, purchase_date: str) -> dict:
     """Set a holding's first purchase date later; recalculates the Quality peak (09)."""
     return await _rpc(sb_user, "fn_set_purchase_date", {"p_asset": asset_id, "p_date": purchase_date})
+
+
+async def set_manual_price(sb_user, asset_id: str, price: float, price_date: str) -> dict:
+    """Manual mutual fund price (shekels) as a fallback to the automatic source (CR-007)."""
+    return await _rpc(sb_user, "fn_set_manual_price", {"p_asset": asset_id, "p_price": price, "p_date": price_date})
 
 
 async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:

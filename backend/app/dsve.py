@@ -19,10 +19,13 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from .config import get_settings
 from .market_data import is_tase_symbol, market_data, normalize_price
 from .supabase_client import get_supabase
+
+ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 
 logger = logging.getLogger("fortfolio.dsve")
 
@@ -70,6 +73,7 @@ class DSVE:
 
         # --- Write RAW prices back (normalization stays in the SQL view) ---
         now_iso = _utcnow_iso()
+        price_day = datetime.now(ISRAEL_TZ).date().isoformat()
         for asset in assets:
             quote = quotes.get(asset["data_symbol"])
             if quote is None:
@@ -77,6 +81,8 @@ class DSVE:
             payload = {
                 "current_price": quote.price,          # RAW (Agorot for TASE)
                 "price_updated_at": now_iso,           # freshness watermark (<15 min rule)
+                "price_source": quote.source,          # MARKET | BIZPORTAL (CR-007)
+                "price_as_of": price_day,              # fund freshness: one NAV per trading day
             }
             if quote.high_52w is not None:
                 payload["high_52w"] = quote.high_52w   # RAW

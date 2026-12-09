@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     fmp_max_retries: int = 3               # backoff on 429 / 5xx
     closes_history_days: int = 1100        # first backfill (>= 504 sessions + margin)
 
+    # --- CR-003 data checks (DATA_SUSPECT) ---
+    suspect_ic_gap_pct: float = 50.0       # TTM vs last annual invested capital
+    suspect_roic_gap_pts: float = 10.0     # ROIC TTM vs last annual ROIC
+    suspect_roic_jump_pts: float = 5.0     # ROIC TTM move between refreshes without a new report
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
