@@ -25,7 +25,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
 HOLDING_COLUMNS = ["ticker", "exchange", "layer", "asset_type", "currency", "units",
-                   "avg_cost", "purchase_date", "moat", "legacy"]
+                   "avg_cost", "purchase_date", "moat", "legacy", "exposure", "region", "benchmark"]
 CASH_COLUMNS = ["currency", "amount"]
 LOG_COLUMNS = ["occurred_at", "kind", "file_name", "summary"]
 
@@ -34,13 +34,16 @@ LAYERS = ["CORE", "SATELLITE", "QUALITY"]
 ASSET_TYPES = ["STOCK", "ETF", "MUTUAL_FUND", "INDEX_FUND"]
 MOATS = ["WIDE", "NARROW", "NONE", "UNRATED"]
 YES_NO = ["YES", "NO"]
+EXPOSURES = ["US_EQUITY", "INTL_EQUITY", "BONDS", "HOME_EQUITY", "LOCAL_BONDS"]
+REGIONS = ["US", "INTL", "IL", "GLOBAL"]
 
 MAX_ROWS = 1000
 
 # Header aliases -> canonical column
 _ALIASES = {"layer_code": "layer", "is_legacy": "legacy", "type": "asset_type",
             "average_cost": "avg_cost", "avg_price": "avg_cost", "date": "purchase_date",
-            "symbol": "ticker", "quantity": "units"}
+            "symbol": "ticker", "quantity": "units", "exposure_bucket": "exposure", "bucket": "exposure",
+            "underlying_region": "region"}
 
 # Broker spellings of the same venue -> the Fortfolio exchange code
 _EXCHANGE_ALIASES = {"AMEX": "ARCA", "NYSEARCA": "ARCA", "NYSE ARCA": "ARCA", "NYSE_ARCA": "ARCA",
@@ -76,6 +79,11 @@ INSTRUCTIONS = [
                       "drawdown peak then starts from the 52-week close high."),
     ("moat", "Optional, Quality stocks. " + ", ".join(MOATS) + ". Empty = UNRATED (the Quality entry rule fails until rated)."),
     ("legacy", "Optional. YES = Legacy Hold (kept from before the template; no adds). Empty = NO."),
+    ("exposure", "Core funds: what the fund HOLDS - " + ", ".join(EXPOSURES) + ". Decides which fund receives new "
+                 "Core money. Never taken from where it is listed or its currency: a TASE fund tracking the S&P 500 "
+                 "is US_EQUITY. Empty = keep the current class (unclassified Core funds get no new money)."),
+    ("region", "Optional. " + ", ".join(REGIONS) + " - where the underlying assets are."),
+    ("benchmark", "Optional. The index the fund tracks, e.g. S&P 500."),
     ("", ""),
     ("Cash column", "Rules"),
     ("currency", "One row per currency (USD, ILS)."),
@@ -190,6 +198,9 @@ def _holding(rec: dict, row: int, errors: list) -> Optional[dict]:
         "purchase_date": _date(rec.get("purchase_date"), row, errors),
         "moat": _upper(rec.get("moat")),
         "is_legacy": _bool(rec.get("legacy"), row, errors),
+        "exposure_bucket": _upper(rec.get("exposure")),
+        "underlying_region": _upper(rec.get("region")),
+        "benchmark": _text(rec.get("benchmark")),
     }
     return out
 
@@ -333,13 +344,14 @@ def build_workbook(holdings: list[dict] | None = None, cash: list[dict] | None =
     ins.column_dimensions["B"].width = 110
 
     hs = wb.create_sheet("Holdings")
-    _header(hs, HOLDING_COLUMNS, [12, 11, 12, 14, 10, 10, 12, 15, 11, 9])
-    for col, values in (("B", EXCHANGES), ("C", LAYERS), ("D", ASSET_TYPES), ("I", MOATS), ("J", YES_NO)):
+    _header(hs, HOLDING_COLUMNS, [12, 11, 12, 14, 10, 10, 12, 15, 11, 9, 14, 9, 24])
+    for col, values in (("B", EXCHANGES), ("C", LAYERS), ("D", ASSET_TYPES), ("I", MOATS), ("J", YES_NO),
+                        ("K", EXPOSURES), ("L", REGIONS)):
         _dropdown(hs, col, values)
     for h in holdings or []:
         hs.append([h.get("ticker"), h.get("exchange"), h.get("layer"), h.get("asset_type"), h.get("currency"),
                    h.get("units"), h.get("avg_cost"), h.get("purchase_date"), h.get("moat"),
-                   "YES" if h.get("legacy") else "NO"])
+                   "YES" if h.get("legacy") else "NO", h.get("exposure"), h.get("region"), h.get("benchmark")])
 
     cs = wb.create_sheet("Cash")
     _header(cs, CASH_COLUMNS, [10, 14])
@@ -373,7 +385,8 @@ def build_export_csv(export: dict) -> bytes:
     for h in export.get("holdings") or []:
         w.writerow(["HOLDING", h.get("ticker"), h.get("exchange"), h.get("layer"), h.get("asset_type"),
                     h.get("currency"), h.get("units"), h.get("avg_cost"), h.get("purchase_date"),
-                    h.get("moat"), "YES" if h.get("legacy") else "NO", ""])
+                    h.get("moat"), "YES" if h.get("legacy") else "NO",
+                    h.get("exposure"), h.get("region"), h.get("benchmark"), ""])
     for c in export.get("cash") or []:
-        w.writerow(["CASH", "", "", "", "", c.get("currency"), "", "", "", "", "", c.get("amount")])
+        w.writerow(["CASH", "", "", "", "", c.get("currency"), "", "", "", "", "", "", "", "", c.get("amount")])
     return ("﻿" + out.getvalue()).encode("utf-8")   # BOM so Excel opens UTF-8 correctly

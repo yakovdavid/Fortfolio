@@ -19,13 +19,18 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name INDUSTRY_CAP_PCT -Value 40     (or BORDERLINE_BAND_PTS)
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-industry -Ticker PAYX -Group "Software - Application"  (-Group "" clears)
 #   powershell -ExecutionPolicy Bypass -File $F -Action mark-review -Ticker INTU -Kind BORDERLINE -Note "what you checked"
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-exposure -Ticker 5127527 -Bucket US_EQUITY -Region US -Benchmark "S&P 500"
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-core-targets -Preset CUSTOM -Targets "US_EQUITY=65,INTL_EQUITY=25,BONDS=10"
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-preferred -Ticker BND
+#   powershell -ExecutionPolicy Bypass -File $F -Action core                    (where the next Core money goes)
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review")]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review",
+                 "set-exposure", "set-core-targets", "set-preferred", "core")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -39,7 +44,15 @@ param(
     [string]$Group = "",
     [ValidateSet("", "BORDERLINE", "DATA_SUSPECT")]
     [string]$Kind = "",
-    [string]$Note = ""
+    [string]$Note = "",
+    [ValidateSet("", "US_EQUITY", "INTL_EQUITY", "BONDS", "HOME_EQUITY", "LOCAL_BONDS")]
+    [string]$Bucket = "",
+    [ValidateSet("", "US", "INTL", "IL", "GLOBAL")]
+    [string]$Region = "",
+    [string]$Benchmark = "",
+    [ValidateSet("", "GLOBAL_THREE_FUND", "US_TILTED", "EQUITY_ONLY", "CAUTIOUS", "CUSTOM")]
+    [string]$Preset = "",
+    [string]$Targets = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,6 +97,15 @@ if ($Action -eq "set-industry" -and (-not $Ticker -or -not $PSBoundParameters.Co
 }
 if ($Action -eq "mark-review" -and (-not $Ticker -or -not $Kind -or -not $Note.Trim())) {
     Write-Host "ERROR: add -Ticker INTU -Kind BORDERLINE (or DATA_SUSPECT) -Note ""what you checked""" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-exposure" -and (-not $Ticker -or -not $Bucket)) {
+    Write-Host "ERROR: add -Ticker 5127527 -Bucket US_EQUITY (what the fund HOLDS; optional -Region US -Benchmark ""S&P 500"")" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-core-targets" -and (-not $Preset -or ($Preset -eq "CUSTOM" -and -not $Targets))) {
+    Write-Host "ERROR: add -Preset US_TILTED (or GLOBAL_THREE_FUND, EQUITY_ONLY, CAUTIOUS), or -Preset CUSTOM -Targets ""US_EQUITY=65,INTL_EQUITY=25,BONDS=10""" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-preferred" -and -not $Ticker) {
+    Write-Host "ERROR: add -Ticker BND (a classified Core fund)" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-template" -and -not $Template) {
     Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
@@ -162,6 +184,21 @@ function Show-Review($review) {
     }
 }
 
+function Show-Routing($routing) {
+    if ($null -eq $routing) { return }
+    Write-Host ""
+    Write-Host "== Core: where the next Core money goes" -ForegroundColor Cyan
+    foreach ($b in @($routing.buckets)) {
+        $pref = if ($b.preferred_ticker) { "preferred $($b.preferred_ticker)" } else { "no preferred fund" }
+        Write-Host ("   {0,-12} target {1,6}% | actual {2,6}% | short {3,6} points | {4}" -f `
+            $b.bucket, $b.target_pct, $b.actual_pct, $b.shortfall_pts, $pref)
+    }
+    $un = @($routing.unclassified)
+    if ($un.Count -gt 0) { Write-Host ("   Not classified (no new money): {0}" -f (($un | ForEach-Object { $_.ticker }) -join ", ")) -ForegroundColor Yellow }
+    $color = if ($routing.status -eq "OK") { "Green" } else { "Yellow" }
+    Write-Host ("   Next Core money -> {0} ({1}) - {2} [{3}]" -f $routing.route_ticker, $routing.route_bucket, $routing.reason, $routing.status) -ForegroundColor $color
+}
+
 function Show-Findings($title, $findings) {
     $list = @($findings)
     if ($list.Count -eq 0) { return }
@@ -215,7 +252,7 @@ switch ($Action) {
     }
     "review" {
         $rv = Call "Get" "/me/portfolio/review"
-        Start-Report "review"; Show-Review $rv; Show-Findings "Findings" $rv.findings; Stop-Report $rv
+        Start-Report "review"; Show-Review $rv; Show-Routing $rv.core_routing; Show-Findings "Findings" $rv.findings; Stop-Report $rv
     }
     "set-price" {
         $r = Call "Put" "/me/positions/$Ticker/manual-price" @{ price = [double]$Value; date = $Date }
@@ -243,6 +280,36 @@ switch ($Action) {
         $r = Call "Post" "/me/positions/$Ticker/review" @{ kind = $Kind; note = $Note }
         Write-Host ("{0}: {1} review recorded. It opens again if {2}." -f $r.ticker, $r.kind, $r.reopens_if) -ForegroundColor Green
     }
+    "set-exposure" {
+        $payload = @{ bucket = $Bucket }
+        if ($Region) { $payload.region = $Region }
+        if ($Benchmark) { $payload.benchmark = $Benchmark }
+        $r = Call "Put" "/me/positions/$Ticker/exposure" $payload
+        Write-Host ("{0}: holds {1} (region {2}, benchmark {3}); trades in {4}" -f `
+            $r.ticker, $r.exposure_bucket, $r.underlying_region, $r.benchmark, $r.trading_currency) -ForegroundColor Green
+    }
+    "set-core-targets" {
+        $payload = @{ preset = $Preset }
+        if ($Preset -eq "CUSTOM") {
+            $map = @{}
+            foreach ($part in ($Targets -split "[,;]")) {
+                if (-not $part.Trim()) { continue }
+                $kv = $part -split "=", 2
+                if ($kv.Count -ne 2) { Write-Host "ERROR: write CLASS=percent, e.g. BONDS=10" -ForegroundColor Red; exit 1 }
+                $map[$kv[0].Trim().ToUpper()] = [double]($kv[1].Trim().TrimEnd("%"))
+            }
+            $payload.targets = $map
+        }
+        $r = Call "Put" "/me/core/targets" $payload
+        Write-Host ("Core targets saved ({0})." -f $r.preset) -ForegroundColor Green
+        Show-Routing $r.routing
+    }
+    "set-preferred" {
+        $r = Call "Put" "/me/positions/$Ticker/preferred"
+        Write-Host ("{0} now receives new money for {1}." -f $r.ticker, $r.bucket) -ForegroundColor Green
+        Show-Routing $r.routing
+    }
+    "core" { Show-Routing (Call "Get" "/me/core/routing") }
     "set-setting" {
         $num = 0.0
         $val = if ([double]::TryParse($Value, [ref]$num)) { $num } else { $Value }

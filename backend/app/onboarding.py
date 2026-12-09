@@ -32,9 +32,14 @@ DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLA
              "ASSET_NOT_FOUND": 404, "NOT_HELD": 409, "INVALID_DATE": 422,
              "NOT_A_FUND": 409, "INVALID_PRICE": 422, "AUTOMATIC_PRICE_NEWER": 409,
              "OUT_OF_RANGE": 422, "INVALID_SETTING": 422, "NOT_A_STOCK": 409, "INVALID_GROUP": 422,
-             "INVALID_KIND": 422, "NOTE_REQUIRED": 422, "NOTHING_TO_REVIEW": 409}
+             "INVALID_KIND": 422, "NOTE_REQUIRED": 422, "NOTHING_TO_REVIEW": 409,
+             "INVALID_BUCKET": 422, "INVALID_REGION": 422, "INVALID_BENCHMARK": 422, "INVALID_PRESET": 422,
+             "TARGETS_REQUIRED": 422, "INVALID_TARGET": 422, "TARGETS_SUM": 422, "NOT_CORE": 409,
+             "EXPOSURE_REQUIRED": 409, "NO_TARGET_FOR_BUCKET": 409}
 RULE_SETTINGS = ("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS")
 REVIEW_KINDS = ("BORDERLINE", "DATA_SUSPECT")
+CORE_BUCKETS = ("US_EQUITY", "INTL_EQUITY", "BONDS", "HOME_EQUITY", "LOCAL_BONDS")
+CORE_PRESETS = ("GLOBAL_THREE_FUND", "US_TILTED", "EQUITY_ONLY", "CAUTIOUS", "CUSTOM")
 
 
 class OnboardingError(Exception):
@@ -229,6 +234,46 @@ async def mark_rule_review(sb_user, asset_id: str, kind: str, note: str) -> dict
     if kind not in REVIEW_KINDS:
         raise OnboardingError(422, f"INVALID_KIND: use one of {', '.join(REVIEW_KINDS)}")
     return await _rpc(sb_user, "fn_mark_rule_review", {"p_asset": asset_id, "p_kind": kind, "p_note": note})
+
+
+async def set_exposure(sb_user, asset_id: str, bucket: str, region: Optional[str] = None,
+                       benchmark: Optional[str] = None) -> dict:
+    """What a fund holds (CR-012). Never inferred from the listing or the currency."""
+    return await _rpc(sb_user, "fn_set_exposure", {"p_asset": asset_id, "p_bucket": bucket,
+                                                   "p_region": region, "p_benchmark": benchmark})
+
+
+def parse_targets(text: str) -> Dict[str, float]:
+    """'US_EQUITY=65, INTL_EQUITY=25, BONDS=10' -> {"US_EQUITY": 65.0, ...} (validated in SQL too)."""
+    out: Dict[str, float] = {}
+    for part in (text or "").replace(";", ",").split(","):
+        if not part.strip():
+            continue
+        if "=" not in part:
+            raise OnboardingError(422, f"INVALID_TARGET: '{part.strip()}' - write CLASS=percent, e.g. BONDS=10")
+        key, value = (x.strip() for x in part.split("=", 1))
+        try:
+            out[key.upper()] = float(value.rstrip("%"))
+        except ValueError:
+            raise OnboardingError(422, f"INVALID_TARGET: '{value}' is not a number") from None
+    return out
+
+
+async def set_core_targets(sb_user, preset: str, targets: Optional[Dict[str, float]] = None) -> dict:
+    """Core sub-targets: a preset or a custom split summing to 100 (logged, never a sell)."""
+    preset = (preset or "").upper().strip()
+    if preset not in CORE_PRESETS:
+        raise OnboardingError(422, f"INVALID_PRESET: use one of {', '.join(CORE_PRESETS)}")
+    return await _rpc(sb_user, "fn_set_core_targets", {"p_preset": preset, "p_targets": targets})
+
+
+async def set_preferred_fund(sb_user, asset_id: str) -> dict:
+    """The fund of a Core class that receives new money."""
+    return await _rpc(sb_user, "fn_set_preferred_fund", {"p_asset": asset_id})
+
+
+async def core_routing(sb_user, user_id: str) -> dict:
+    return await _rpc(sb_user, "fn_core_routing", {"p_user": user_id})
 
 
 async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:

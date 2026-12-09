@@ -22,7 +22,7 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 4b | Jake's real portfolio imported through the 4a flow (13 holdings + opening cash, 2026-12-04; matches IBI within intraday price / FX timing); separate test user; purchase-date fix (09) | Done, 2026-12-04 |
 | 4d-1 | Data: fund price source + manual price + daily-NAV freshness (CR-007), fundamentals anomaly inputs and industry (CR-003 / CR-006 data) - migration 10 | Done, verified 2026-12-09 (rollback scenario on Supabase; live server: 5127527 priced from Bizportal, 246.39 agorot = 2.4639 ILS, as of 2026-12-09) |
 | **4d-2** | **Rules:** CR-002 borderline review, CR-003 alert in views + review, CR-004 Needs rating, CR-005 layer finding, CR-006 industry cap + `SECTOR_LOCK`, CR-008 band columns - migration 11 | Done, 2026-12-09 (rollback scenario on Supabase: Credit Services 50.39% and Software 44.23% of Quality -> SECTOR_LOCK; INTU and ECL BORDERLINE_REVIEW; loosening to 45% lists Software only) |
-| 4e | Money routing, in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | **Next** (approved 2026-12-09) |
+| 4e | Money routing, in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | 4e-1 (CR-012 + Core Shield, migration 12) done 2026-12-10: Jake's Core classified (US: VOO, 5127527, RSP, BRK-B, SCHD; Intl: VXUS; Bonds: BND), targets 65/25/10, preferred VOO / VXUS / BND -> next Core money to BND (5.04 vs 4.90 points, relative 20% vs 49%). **Next: 4e-2 (CR-009), then 4e-3 (CR-011)** |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
@@ -117,7 +117,7 @@ Storage (C1): current state (peak, latch, next level) in `risk_profiles`; every 
 | **R6 — Single-stock cap** | A single stock (asset type `STOCK`; not ETF, index fund or mutual fund) ≤ **5%** of the denominator (§5). Purchase lock only: `CAP_LOCK` when current weight ≥ 5%; a BUY whose post-trade weight > 5% is rejected (exactly 5.00% allowed; the fee reduces the denominator). Enforced in the ledger trigger like zero margin. | 2.2 |
 | Overweight lock | A layer above its target by more than 1 point → no buys in that layer | 5 |
 | Rebalance | Only when a layer's absolute drift > 2.5 points | Post-MVP |
-| Core Shield | Core deficit > 5 points → no buys in other layers (`CORE_SHIELD_LOCK` in `buy_lock` on Satellite / Quality; never a sell; the daily cash plan routes to Core first) | 4e (moved into MVP 2026-12-09) |
+| Core Shield | Core deficit > 5 points → no buys in other layers (`CORE_SHIELD_LOCK` in `buy_lock` on Satellite / Quality, precedence LEGACY_NO_ADD > CAP_LOCK > SECTOR_LOCK > CORE_SHIELD_LOCK > OVERWEIGHT_LOCK; soft rule on BUY; never a sell) | Done 4e-1 (migration 12) |
 
 ---
 

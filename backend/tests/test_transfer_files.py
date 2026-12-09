@@ -51,7 +51,7 @@ def test_template_layout():
     assert wb.sheetnames == ["Instructions", "Holdings", "Cash", "Log"]
     assert [c.value for c in wb["Holdings"][1]] == HOLDING_COLUMNS
     assert [c.value for c in wb["Cash"][1]] == ["currency", "amount"]
-    assert len(wb["Holdings"].data_validations.dataValidation) == 5      # dropdowns
+    assert len(wb["Holdings"].data_validations.dataValidation) == 7      # dropdowns (incl. exposure, region)
     first_col = [wb["Instructions"].cell(r, 1).value for r in range(1, 60)]
     assert "avg_cost" in first_col and "Log sheet" in first_col and "on import" in first_col
     assert wb["Holdings"].max_row == 1                                    # no example rows to import by mistake
@@ -68,7 +68,8 @@ def test_export_round_trip_xlsx():
     ma = parsed.holdings[0]
     assert ma == {"row": 2, "ticker": "MA", "exchange": "NYSE", "layer_code": "QUALITY", "asset_type": "STOCK",
                   "currency": "USD", "units": 5.0, "avg_cost": 495.55, "purchase_date": "2025-01-02",
-                  "moat": "WIDE", "is_legacy": False}
+                  "moat": "WIDE", "is_legacy": False,
+                  "exposure_bucket": None, "underlying_region": None, "benchmark": None}
     assert parsed.holdings[1]["ticker"] == "5127527" and parsed.holdings[1]["purchase_date"] is None
     assert parsed.holdings[2]["is_legacy"] is True
     assert parsed.cash == [{"row": 2, "currency": "ILS", "amount": 3000.0}, {"row": 3, "currency": "USD", "amount": 5000.0}]
@@ -135,3 +136,12 @@ def test_broker_exchange_spellings():
     data = _wb_bytes([["VOO", "AMEX", "CORE", "ETF", "USD", 93, 682.27, None, None, None],
                       ["SCHD", "NYSE Arca", "CORE", "ETF", "USD", 5, 30.98, None, None, None]])
     assert [h["exchange"] for h in parse_xlsx(data).holdings] == ["ARCA", "ARCA"]
+
+
+def test_exposure_columns_round_trip_and_case():
+    rows = [["5127527", "TASE", "CORE", "MUTUAL_FUND", "ILS", 11347, 2.5275, None, None, "NO",
+             "us_equity", "us", "S&P 500"]]
+    parsed = parse_upload(_wb_bytes(rows), "p.xlsx")
+    h = parsed.holdings[0]
+    assert (h["exposure_bucket"], h["underlying_region"], h["benchmark"]) == ("US_EQUITY", "US", "S&P 500")
+    assert h["currency"] == "ILS"      # trading currency is kept apart from exposure

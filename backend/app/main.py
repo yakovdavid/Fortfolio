@@ -25,6 +25,10 @@ Endpoints:
   PUT  /me/positions/{ticker}/industry        industry group override for the cap {"group": "..."} ("" clears)
   POST /me/positions/{ticker}/review          close BORDERLINE / DATA_SUSPECT {"kind": ..., "note": ...}
   PUT  /me/rules                        industry cap / borderline band {"setting", "value", "confirm"}
+  PUT  /me/positions/{ticker}/exposure        Core class {"bucket", "region", "benchmark"} (never inferred)
+  PUT  /me/positions/{ticker}/preferred       make this the fund that receives new money for its class
+  PUT  /me/core/targets                 Core sub-targets {"preset": ..., "targets": {...}}
+  GET  /me/core/routing                 where the next Core money goes and why
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -44,7 +48,7 @@ import hmac
 from datetime import datetime, timezone
 import logging
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel
@@ -56,8 +60,9 @@ from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
 from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
-                         import_file, mark_rule_review, onboarding_status, portfolio_review, set_industry_group,
-                         set_manual_price, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
+                         core_routing, import_file, mark_rule_review, onboarding_status, portfolio_review,
+                         set_core_targets, set_exposure, set_industry_group, set_manual_price,
+                         set_preferred_fund, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
 from .transfer_files import build_export_csv, build_export_xlsx, build_template
@@ -126,7 +131,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.7.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.8.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -220,6 +225,17 @@ class RuleSetting(BaseModel):
 
 class IndustryGroup(BaseModel):
     group: str = ""        # empty = back to the data provider's industry
+
+
+class Exposure(BaseModel):
+    bucket: str                     # US_EQUITY | INTL_EQUITY | BONDS | HOME_EQUITY | LOCAL_BONDS
+    region: Optional[str] = None    # US | INTL | IL | GLOBAL
+    benchmark: Optional[str] = None
+
+
+class CoreTargets(BaseModel):
+    preset: str                                 # GLOBAL_THREE_FUND | US_TILTED | EQUITY_ONLY | CAUTIOUS | CUSTOM
+    targets: Optional[Dict[str, float]] = None  # CUSTOM only, must add up to 100
 
 
 class RuleReview(BaseModel):
@@ -439,5 +455,41 @@ async def my_rule_review(ticker: str, body: RuleReview,
     asset_id = await _asset_or_404(sb_user, user, ticker)
     try:
         return await mark_rule_review(sb_user, asset_id, body.kind, body.note)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/positions/{ticker}/exposure")
+async def my_exposure(ticker: str, body: Exposure, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await set_exposure(sb_user, asset_id, body.bucket, body.region, body.benchmark)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/positions/{ticker}/preferred")
+async def my_preferred_fund(ticker: str, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await set_preferred_fund(sb_user, asset_id)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/core/targets")
+async def my_core_targets(body: CoreTargets, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await set_core_targets(get_user_supabase(user.access_token), body.preset, body.targets)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/core/routing")
+async def my_core_routing(user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await core_routing(get_user_supabase(user.access_token), user.user_id)
     except OnboardingError as err:
         raise _http(err) from err
