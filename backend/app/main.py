@@ -22,6 +22,9 @@ Endpoints:
   GET  /me/export?format=xlsx|csv       download the portfolio in the template layout
   PUT  /me/positions/{ticker}/purchase-date   set a first purchase date later {"date": "YYYY-MM-DD"}
   PUT  /me/positions/{ticker}/manual-price    mutual fund price fallback {"price": 2.513, "date": "YYYY-MM-DD"}
+  PUT  /me/positions/{ticker}/industry        industry group override for the cap {"group": "..."} ("" clears)
+  POST /me/positions/{ticker}/review          close BORDERLINE / DATA_SUSPECT {"kind": ..., "note": ...}
+  PUT  /me/rules                        industry cap / borderline band {"setting", "value", "confirm"}
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -53,8 +56,8 @@ from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
 from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
-                         import_file, onboarding_status, portfolio_review, set_manual_price, set_purchase_date,
-                         update_settings, upsert_fees)
+                         import_file, mark_rule_review, onboarding_status, portfolio_review, set_industry_group,
+                         set_manual_price, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
 from .transfer_files import build_export_csv, build_export_xlsx, build_template
@@ -123,7 +126,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.6.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.7.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -207,6 +210,21 @@ class TemplateChoice(BaseModel):
 
 class PurchaseDate(BaseModel):
     date: str   # YYYY-MM-DD
+
+
+class RuleSetting(BaseModel):
+    setting: str          # INDUSTRY_CAP_PCT | BORDERLINE_BAND_PTS
+    value: float
+    confirm: bool = False  # required to loosen the industry cap
+
+
+class IndustryGroup(BaseModel):
+    group: str = ""        # empty = back to the data provider's industry
+
+
+class RuleReview(BaseModel):
+    kind: str              # BORDERLINE | DATA_SUSPECT
+    note: str
 
 
 class ManualPrice(BaseModel):
@@ -384,5 +402,42 @@ async def my_manual_price(ticker: str, body: ManualPrice,
         raise HTTPException(status_code=404, detail=f"ASSET_NOT_FOUND: {ticker.upper()} is not in your portfolio")
     try:
         return await set_manual_price(sb_user, asset_id, body.price, body.date)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+async def _asset_or_404(sb_user, user: AuthenticatedUser, ticker: str) -> str:
+    asset_id = await find_asset(sb_user, user.user_id, ticker)
+    if asset_id is None:
+        raise HTTPException(status_code=404, detail=f"ASSET_NOT_FOUND: {ticker.upper()} is not in your portfolio")
+    return asset_id
+
+
+@app.put("/me/rules")
+async def my_rule_setting(body: RuleSetting, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await set_rule_setting(get_user_supabase(user.access_token), body.setting, body.value, body.confirm)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/positions/{ticker}/industry")
+async def my_industry_group(ticker: str, body: IndustryGroup,
+                            user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await set_industry_group(sb_user, asset_id, body.group)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.post("/me/positions/{ticker}/review")
+async def my_rule_review(ticker: str, body: RuleReview,
+                         user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await mark_rule_review(sb_user, asset_id, body.kind, body.note)
     except OnboardingError as err:
         raise _http(err) from err

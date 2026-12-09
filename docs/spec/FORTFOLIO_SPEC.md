@@ -21,8 +21,8 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 4a | Stored templates (layers only via template, switches logged), settings, onboarding status, import / export (one workbook layout, preview with portfolio review, all-or-nothing commit) | Done, verified 2026-11-30 (rollback scenario on Supabase) |
 | 4b | Jake's real portfolio imported through the 4a flow (13 holdings + opening cash, 2026-12-04; matches IBI within intraday price / FX timing); separate test user; purchase-date fix (09) | Done, 2026-12-04 |
 | 4d-1 | Data: fund price source + manual price + daily-NAV freshness (CR-007), fundamentals anomaly inputs and industry (CR-003 / CR-006 data) - migration 10 | Done, verified 2026-12-09 (rollback scenario on Supabase; live server: 5127527 priced from Bizportal, 246.39 agorot = 2.4639 ILS, as of 2026-12-09) |
-| **4d-2** | **Rules:** CR-002 borderline review, CR-003 alert in views + review, CR-004 Needs rating, CR-005 layer finding, CR-006 industry cap + `SECTOR_LOCK`, CR-008 band columns | **Next** |
-| 4e | Money routing, in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | Approved 2026-12-09, after 4d-2 |
+| **4d-2** | **Rules:** CR-002 borderline review, CR-003 alert in views + review, CR-004 Needs rating, CR-005 layer finding, CR-006 industry cap + `SECTOR_LOCK`, CR-008 band columns - migration 11 | Done, 2026-12-09 (rollback scenario on Supabase: Credit Services 50.39% and Software 44.23% of Quality -> SECTOR_LOCK; INTU and ECL BORDERLINE_REVIEW; loosening to 45% lists Software only) |
+| 4e | Money routing, in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | **Next** (approved 2026-12-09) |
 | 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 

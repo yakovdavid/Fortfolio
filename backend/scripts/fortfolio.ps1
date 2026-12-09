@@ -16,13 +16,16 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-date -Ticker INTU -Date 2026-11-28
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-setting -Name operational_cash_buffer -Value 300
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-price -Ticker 5127527 -Value 2.513 -Date 2026-12-04
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name INDUSTRY_CAP_PCT -Value 40     (or BORDERLINE_BAND_PTS)
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-industry -Ticker PAYX -Group "Software - Application"  (-Group "" clears)
+#   powershell -ExecutionPolicy Bypass -File $F -Action mark-review -Ticker INTU -Kind BORDERLINE -Note "what you checked"
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price")]
+    [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -32,7 +35,11 @@ param(
     [string]$Ticker = "",
     [string]$Date = "",
     [string]$Name = "",
-    [string]$Value = ""
+    [string]$Value = "",
+    [string]$Group = "",
+    [ValidateSet("", "BORDERLINE", "DATA_SUSPECT")]
+    [string]$Kind = "",
+    [string]$Note = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +75,15 @@ if ($Action -eq "set-price" -and (-not $Ticker -or $Value -eq "" -or $Date -notm
 }
 if ($Action -eq "set-setting" -and (-not $Name -or $Value -eq "")) {
     Write-Host "ERROR: add -Name <setting> -Value <value>, e.g. -Name operational_cash_buffer -Value 300" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS") -or $Value -eq "")) {
+    Write-Host "ERROR: add -Name INDUSTRY_CAP_PCT (25-60) or -Name BORDERLINE_BAND_PTS (1-5), and -Value <number>" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "set-industry" -and (-not $Ticker -or -not $PSBoundParameters.ContainsKey("Group"))) {
+    Write-Host "ERROR: add -Ticker PAYX -Group ""industry name"" (use -Group """" to go back to the data provider's industry)" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "mark-review" -and (-not $Ticker -or -not $Kind -or -not $Note.Trim())) {
+    Write-Host "ERROR: add -Ticker INTU -Kind BORDERLINE (or DATA_SUSPECT) -Note ""what you checked""" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-template" -and -not $Template) {
     Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
@@ -128,8 +144,20 @@ function Show-Review($review) {
         foreach ($h in $layer.holdings) {
             $zone = if ($h.value_zone) { " | quality: $($h.value_zone)" } else { "" }
             $roic = if ($null -ne $h.roic_ttm_pct) { " | ROIC $($h.roic_ttm_pct)%" } else { "" }
-            Write-Host ("   {0,-9} units {1,-9} price {2,-10} weight {3,6}% | {4}{5}{6}" -f `
-                $h.ticker, $h.units, $h.price, $h.weight_pct, $h.defense_status, $roic, $zone)
+            $lock = if ($h.buy_lock) { " | buy: $($h.buy_lock)" } else { "" }
+            Write-Host ("   {0,-9} units {1,-9} price {2,-10} weight {3,6}% | {4}{5}{6}{7}" -f `
+                $h.ticker, $h.units, $h.price, $h.weight_pct, $h.defense_status, $lock, $roic, $zone)
+        }
+    }
+    $groups = @($review.concentration)
+    if ($groups.Count -gt 0) {
+        Write-Host ""
+        Write-Host "== Industry concentration (share of the layer; single stocks)" -ForegroundColor Cyan
+        foreach ($c in $groups) {
+            $state = if ($c.locked) { "LOCKED" } elseif (-not $c.applies) { "cap not active (fewer than 3 stocks)" } else { "open" }
+            $color = if ($c.locked) { "Yellow" } else { "Gray" }
+            Write-Host ("   {0,-9} {1,-36} {2,6}% of layer (cap {3}%) - {4}  [{5}]" -f `
+                $c.layer, $c.industry, $c.share_pct, $c.cap_pct, $state, (($c.tickers) -join ", ")) -ForegroundColor $color
         }
     }
 }
@@ -193,6 +221,27 @@ switch ($Action) {
         $r = Call "Put" "/me/positions/$Ticker/manual-price" @{ price = [double]$Value; date = $Date }
         Write-Host ("{0}: manual price {1} ILS as of {2}" -f $r.ticker, $r.price, $r.price_date) -ForegroundColor Green
         if ($r.stale) { Write-Host "Note: this date is older than the previous trading day, so the price still shows as not up to date." -ForegroundColor Yellow }
+    }
+    "set-rule" {
+        $r = Call "Put" "/me/rules" @{ setting = $Name; value = [double]$Value; confirm = $false }
+        if ($r.requires_confirmation) {
+            Write-Host ("Loosening {0}: {1} -> {2}" -f $r.setting, $r.old_value, $r.new_value) -ForegroundColor Yellow
+            $unlock = @($r.would_unlock)
+            if ($unlock.Count -eq 0) { Write-Host "Nothing would unlock today." }
+            foreach ($u in $unlock) { Write-Host ("   would unlock: {0} {1} ({2}% of the layer) [{3}]" -f $u.layer, $u.industry, $u.share_pct, (($u.tickers) -join ", ")) }
+            $answer = Read-Host "Type YES to confirm the looser rule (the change is logged)"
+            if ($answer -ne "YES") { Write-Host "Cancelled - nothing changed."; exit 0 }
+            $r = Call "Put" "/me/rules" @{ setting = $Name; value = [double]$Value; confirm = $true }
+        }
+        Write-Host ("Saved: {0} {1} -> {2}" -f $r.setting, $r.old_value, $r.new_value) -ForegroundColor Green
+    }
+    "set-industry" {
+        $r = Call "Put" "/me/positions/$Ticker/industry" @{ group = $Group }
+        Write-Host ("{0}: industry group for the cap = {1} (data provider: {2})" -f $r.ticker, $r.industry_group, $r.fmp_industry) -ForegroundColor Green
+    }
+    "mark-review" {
+        $r = Call "Post" "/me/positions/$Ticker/review" @{ kind = $Kind; note = $Note }
+        Write-Host ("{0}: {1} review recorded. It opens again if {2}." -f $r.ticker, $r.kind, $r.reopens_if) -ForegroundColor Green
     }
     "set-setting" {
         $num = 0.0

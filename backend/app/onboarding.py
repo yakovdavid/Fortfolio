@@ -30,7 +30,11 @@ FEE_MARKETS = ("US", "TASE", "OTHER")
 # Database error prefix -> HTTP status
 DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLATE": 422,
              "ASSET_NOT_FOUND": 404, "NOT_HELD": 409, "INVALID_DATE": 422,
-             "NOT_A_FUND": 409, "INVALID_PRICE": 422, "AUTOMATIC_PRICE_NEWER": 409}
+             "NOT_A_FUND": 409, "INVALID_PRICE": 422, "AUTOMATIC_PRICE_NEWER": 409,
+             "OUT_OF_RANGE": 422, "INVALID_SETTING": 422, "NOT_A_STOCK": 409, "INVALID_GROUP": 422,
+             "INVALID_KIND": 422, "NOTE_REQUIRED": 422, "NOTHING_TO_REVIEW": 409}
+RULE_SETTINGS = ("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS")
+REVIEW_KINDS = ("BORDERLINE", "DATA_SUSPECT")
 
 
 class OnboardingError(Exception):
@@ -204,6 +208,27 @@ async def set_purchase_date(sb_user, asset_id: str, purchase_date: str) -> dict:
 async def set_manual_price(sb_user, asset_id: str, price: float, price_date: str) -> dict:
     """Manual mutual fund price (shekels) as a fallback to the automatic source (CR-007)."""
     return await _rpc(sb_user, "fn_set_manual_price", {"p_asset": asset_id, "p_price": price, "p_date": price_date})
+
+
+async def set_rule_setting(sb_user, setting: str, value: float, confirm: bool = False) -> dict:
+    """Industry cap / borderline band (11). Loosening the cap returns what would unlock until confirmed."""
+    setting = setting.upper().strip()
+    if setting not in RULE_SETTINGS:
+        raise OnboardingError(422, f"INVALID_SETTING: use one of {', '.join(RULE_SETTINGS)}")
+    return await _rpc(sb_user, "fn_set_rule_setting", {"p_setting": setting, "p_value": value, "p_confirm": confirm})
+
+
+async def set_industry_group(sb_user, asset_id: str, group: Optional[str]) -> dict:
+    """User override of a stock's industry group for the cap (CR-006); empty clears it."""
+    return await _rpc(sb_user, "fn_set_industry_group", {"p_asset": asset_id, "p_group": group or ""})
+
+
+async def mark_rule_review(sb_user, asset_id: str, kind: str, note: str) -> dict:
+    """Close a BORDERLINE_REVIEW (CR-002) or DATA_SUSPECT (CR-003) alert with a note."""
+    kind = kind.upper().strip()
+    if kind not in REVIEW_KINDS:
+        raise OnboardingError(422, f"INVALID_KIND: use one of {', '.join(REVIEW_KINDS)}")
+    return await _rpc(sb_user, "fn_mark_rule_review", {"p_asset": asset_id, "p_kind": kind, "p_note": note})
 
 
 async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:
