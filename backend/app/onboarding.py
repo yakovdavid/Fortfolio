@@ -35,8 +35,10 @@ DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLA
              "INVALID_KIND": 422, "NOTE_REQUIRED": 422, "NOTHING_TO_REVIEW": 409,
              "INVALID_BUCKET": 422, "INVALID_REGION": 422, "INVALID_BENCHMARK": 422, "INVALID_PRESET": 422,
              "TARGETS_REQUIRED": 422, "INVALID_TARGET": 422, "TARGETS_SUM": 422, "NOT_CORE": 409,
-             "EXPOSURE_REQUIRED": 409, "NO_TARGET_FOR_BUCKET": 409}
-RULE_SETTINGS = ("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS")
+             "EXPOSURE_REQUIRED": 409, "NO_TARGET_FOR_BUCKET": 409,
+             "CAUSE_REQUIRED": 422, "INVALID_MOAT": 422, "ROIC_TREND_REQUIRED": 422}
+RULE_SETTINGS = ("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS", "DEEP_Z_THRESHOLD", "DEEP_DRAWDOWN_PCT")
+ENTRY_MOATS = ("WIDE", "NARROW", "NONE")
 REVIEW_KINDS = ("BORDERLINE", "DATA_SUSPECT")
 CORE_BUCKETS = ("US_EQUITY", "INTL_EQUITY", "BONDS", "HOME_EQUITY", "LOCAL_BONDS")
 CORE_PRESETS = ("GLOBAL_THREE_FUND", "US_TILTED", "EQUITY_ONLY", "CAUTIOUS", "CUSTOM")
@@ -274,6 +276,18 @@ async def set_preferred_fund(sb_user, asset_id: str) -> dict:
 
 async def core_routing(sb_user, user_id: str) -> dict:
     return await _rpc(sb_user, "fn_core_routing", {"p_user": user_id})
+
+
+async def mark_entry_review(sb_user, asset_id: str, cause: str, moat: str, roic_checked: bool,
+                            note: Optional[str] = None) -> dict:
+    """Deep-discount entry review (CR-009): cause of the drop, Moat re-confirmed, ROIC trend checked."""
+    moat = (moat or "").upper().strip()
+    if moat not in ENTRY_MOATS:
+        raise OnboardingError(422, "INVALID_MOAT: re-confirm the Moat as WIDE, NARROW or NONE")
+    if not (cause or "").strip():
+        raise OnboardingError(422, "CAUSE_REQUIRED: write why the price fell (one or two lines, or a link)")
+    return await _rpc(sb_user, "fn_mark_entry_review", {"p_asset": asset_id, "p_cause": cause.strip(), "p_moat": moat,
+                                                        "p_roic_checked": bool(roic_checked), "p_note": note})
 
 
 async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:

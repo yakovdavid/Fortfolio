@@ -29,6 +29,7 @@ Endpoints:
   PUT  /me/positions/{ticker}/preferred       make this the fund that receives new money for its class
   PUT  /me/core/targets                 Core sub-targets {"preset": ..., "targets": {...}}
   GET  /me/core/routing                 where the next Core money goes and why
+  POST /me/positions/{ticker}/entry-review    deep-discount review {"cause", "moat", "roic_checked", "note"}
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -60,7 +61,7 @@ from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
 from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
-                         core_routing, import_file, mark_rule_review, onboarding_status, portfolio_review,
+                         core_routing, import_file, mark_entry_review, mark_rule_review, onboarding_status, portfolio_review,
                          set_core_targets, set_exposure, set_industry_group, set_manual_price,
                          set_preferred_fund, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
@@ -131,7 +132,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.8.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.9.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -236,6 +237,13 @@ class Exposure(BaseModel):
 class CoreTargets(BaseModel):
     preset: str                                 # GLOBAL_THREE_FUND | US_TILTED | EQUITY_ONLY | CAUTIOUS | CUSTOM
     targets: Optional[Dict[str, float]] = None  # CUSTOM only, must add up to 100
+
+
+class EntryReview(BaseModel):
+    cause: str             # why the price fell
+    moat: str              # WIDE | NARROW | NONE (NONE ends the review as Invalidated)
+    roic_checked: bool     # ROIC trend of the last 3 years checked
+    note: Optional[str] = None
 
 
 class RuleReview(BaseModel):
@@ -491,5 +499,15 @@ async def my_core_targets(body: CoreTargets, user: AuthenticatedUser = Depends(c
 async def my_core_routing(user: AuthenticatedUser = Depends(current_user)) -> dict:
     try:
         return await core_routing(get_user_supabase(user.access_token), user.user_id)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.post("/me/positions/{ticker}/entry-review")
+async def my_entry_review(ticker: str, body: EntryReview, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await mark_entry_review(sb_user, asset_id, body.cause, body.moat, body.roic_checked, body.note)
     except OnboardingError as err:
         raise _http(err) from err

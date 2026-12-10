@@ -23,6 +23,8 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-core-targets -Preset CUSTOM -Targets "US_EQUITY=65,INTL_EQUITY=25,BONDS=10"
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-preferred -Ticker BND
 #   powershell -ExecutionPolicy Bypass -File $F -Action core                    (where the next Core money goes)
+#   powershell -ExecutionPolicy Bypass -File $F -Action entry-review -Ticker FICO -Cause "why it fell" -Moat NARROW -RoicChecked
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name DEEP_DRAWDOWN_PCT -Value 40    (or DEEP_Z_THRESHOLD -2.0)
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
@@ -30,7 +32,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review",
-                 "set-exposure", "set-core-targets", "set-preferred", "core")]
+                 "set-exposure", "set-core-targets", "set-preferred", "core", "entry-review")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -52,7 +54,11 @@ param(
     [string]$Benchmark = "",
     [ValidateSet("", "GLOBAL_THREE_FUND", "US_TILTED", "EQUITY_ONLY", "CAUTIOUS", "CUSTOM")]
     [string]$Preset = "",
-    [string]$Targets = ""
+    [string]$Targets = "",
+    [string]$Cause = "",
+    [ValidateSet("", "WIDE", "NARROW", "NONE")]
+    [string]$Moat = "",
+    [switch]$RoicChecked
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,8 +95,11 @@ if ($Action -eq "set-price" -and (-not $Ticker -or $Value -eq "" -or $Date -notm
 if ($Action -eq "set-setting" -and (-not $Name -or $Value -eq "")) {
     Write-Host "ERROR: add -Name <setting> -Value <value>, e.g. -Name operational_cash_buffer -Value 300" -ForegroundColor Red; exit 1
 }
-if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS") -or $Value -eq "")) {
-    Write-Host "ERROR: add -Name INDUSTRY_CAP_PCT (25-60) or -Name BORDERLINE_BAND_PTS (1-5), and -Value <number>" -ForegroundColor Red; exit 1
+if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS", "DEEP_Z_THRESHOLD", "DEEP_DRAWDOWN_PCT") -or $Value -eq "")) {
+    Write-Host "ERROR: add -Name INDUSTRY_CAP_PCT (25-60), BORDERLINE_BAND_PTS (1-5), DEEP_Z_THRESHOLD (-3.0 to -1.5) or DEEP_DRAWDOWN_PCT (25-60), and -Value <number>" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "entry-review" -and (-not $Ticker -or -not $Cause.Trim() -or -not $Moat -or -not $RoicChecked)) {
+    Write-Host "ERROR: add -Ticker FICO -Cause ""why the price fell"" -Moat NARROW (WIDE / NARROW / NONE) -RoicChecked (only after you checked the ROIC trend; optional -Note)" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-industry" -and (-not $Ticker -or -not $PSBoundParameters.ContainsKey("Group"))) {
     Write-Host "ERROR: add -Ticker PAYX -Group ""industry name"" (use -Group """" to go back to the data provider's industry)" -ForegroundColor Red; exit 1
@@ -310,6 +319,17 @@ switch ($Action) {
         Show-Routing $r.routing
     }
     "core" { Show-Routing (Call "Get" "/me/core/routing") }
+    "entry-review" {
+        $payload = @{ cause = $Cause; moat = $Moat; roic_checked = [bool]$RoicChecked }
+        if ($Note) { $payload.note = $Note }
+        $r = Call "Post" "/me/positions/$Ticker/entry-review" $payload
+        if ($r.outcome -eq "PASSED") {
+            Write-Host ("{0}: entry review recorded (Moat {1}), valid until {2}." -f $r.ticker, $r.moat, $r.valid_until) -ForegroundColor Green
+            Write-Host ("ROIC TTM {0}% / last annual {1}%. It opens again if {2}." -f $r.roic_ttm_pct, $r.roic_annual_pct, $r.reopens_if)
+        } else {
+            Write-Host ("{0}: Moat re-rated NONE - the stock is now Invalidated by your rules." -f $r.ticker) -ForegroundColor Yellow
+        }
+    }
     "set-setting" {
         $num = 0.0
         $val = if ([double]::TryParse($Value, [ref]$num)) { $num } else { $Value }
