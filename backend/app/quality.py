@@ -46,6 +46,13 @@ async def run_daily_quality() -> List[Dict[str, Any]]:
     return result.data or []
 
 
+async def run_daily_cash_plans() -> Dict[str, Any]:
+    """Service role: store today's cash plan (CR-011) for every user whose schedule is due."""
+    sb = get_supabase()
+    result = await _db(lambda: sb.rpc("fn_cash_plans_daily").execute())
+    return result.data or {}
+
+
 async def get_value_zone(sb_user, user_id: str) -> List[dict]:
     return await _db(lambda: (
         sb_user.table("ui_quality_value_zone").select("*").eq("user_id", user_id)

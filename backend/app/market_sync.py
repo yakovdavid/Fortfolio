@@ -23,7 +23,7 @@ from .fundamentals import (
     last_completed_us_session,
     not_covered_row,
 )
-from .quality import run_daily_quality
+from .quality import run_daily_cash_plans, run_daily_quality
 from .supabase_client import get_supabase
 
 logger = logging.getLogger("fortfolio.market_sync")
@@ -218,7 +218,9 @@ class MarketSync:
         fundamentals = await self.sync_fundamentals()
         # Quality rules run after the data they read (self-guarded per session in SQL).
         quality = await run_daily_quality()
-        return {"closes": closes, "fundamentals": fundamentals, "quality": quality}
+        # The cash plan reads the Quality state, so it runs last (one stored plan per user per day).
+        cash_plans = await run_daily_cash_plans()
+        return {"closes": closes, "fundamentals": fundamentals, "quality": quality, "cash_plans": cash_plans}
 
     # ------------------------------------------------------------------ #
     async def get_symbol_data(self, symbol: str) -> Dict[str, Any]:

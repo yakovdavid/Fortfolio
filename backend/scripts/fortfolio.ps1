@@ -25,6 +25,17 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action core                    (where the next Core money goes)
 #   powershell -ExecutionPolicy Bypass -File $F -Action entry-review -Ticker FICO -Cause "why it fell" -Moat NARROW -RoicChecked
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name DEEP_DRAWDOWN_PCT -Value 40    (or DEEP_Z_THRESHOLD -2.0)
+#   powershell -ExecutionPolicy Bypass -File $F -Action cash-plan                (today's plan: trades the rules allow, or why none)
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-cash -Schedule DAILY -DepositDay 11 -WaitDays 3
+#   Ledger (what happened at the broker; every rule applies):
+#   ... -Action deposit   -Amount 10000 -Currency ILS [-Date 2026-12-13] [-Note "monthly deposit"]
+#   ... -Action exchange  -Amount 10000 -Currency ILS -ToCurrency USD -Received 3048.78 [-Fee 0]
+#   ... -Action buy       -Ticker BND -Units 32 -Price 71.25 -Fee 7.5 [-Override "reason"] [-Date ...]
+#   ... -Action sell      -Ticker BND -Units 10 -Price 72 -Fee 7.5
+#   ... -Action dividend  -Ticker BND -Amount 12.5
+#   ... -Action withdraw  -Amount 500 -Currency USD
+#   ... -Action reconcile -Amount 3 -Currency ILS -Direction OUT -Category FEES [-Note "..."]
+#   ... -Action ledger                     (latest 20 entries)
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
@@ -32,7 +43,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review",
-                 "set-exposure", "set-core-targets", "set-preferred", "core", "entry-review")]
+                 "set-exposure", "set-core-targets", "set-preferred", "core", "entry-review", "cash-plan", "set-cash",
+                 "deposit", "withdraw", "exchange", "buy", "sell", "dividend", "reconcile", "ledger")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -58,7 +70,23 @@ param(
     [string]$Cause = "",
     [ValidateSet("", "WIDE", "NARROW", "NONE")]
     [string]$Moat = "",
-    [switch]$RoicChecked
+    [switch]$RoicChecked,
+    [ValidateSet("", "OFF", "DAILY", "WEEKLY")]
+    [string]$Schedule = "",
+    [int]$DepositDay = 0,
+    [int]$WaitDays = -1,
+    [double]$Amount = 0,
+    [string]$Currency = "",
+    [string]$ToCurrency = "",
+    [double]$Received = 0,
+    [double]$Units = 0,
+    [double]$Price = 0,
+    [double]$Fee = -1,
+    [string]$Override = "",
+    [ValidateSet("", "IN", "OUT")]
+    [string]$Direction = "",
+    [ValidateSet("", "INTEREST", "FEES", "DIVIDEND_TAX", "FX", "UNEXPLAINED")]
+    [string]$Category = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,6 +143,18 @@ if ($Action -eq "set-core-targets" -and (-not $Preset -or ($Preset -eq "CUSTOM" 
 }
 if ($Action -eq "set-preferred" -and -not $Ticker) {
     Write-Host "ERROR: add -Ticker BND (a classified Core fund)" -ForegroundColor Red; exit 1
+}
+$ledgerNeeds = @{
+    "deposit"   = { $Amount -gt 0 -and $Currency };
+    "withdraw"  = { $Amount -gt 0 -and $Currency };
+    "exchange"  = { $Amount -gt 0 -and $Currency -and $ToCurrency -and $Received -gt 0 };
+    "buy"       = { $Ticker -and $Units -gt 0 -and $Price -gt 0 };
+    "sell"      = { $Ticker -and $Units -gt 0 -and $Price -gt 0 };
+    "dividend"  = { $Ticker -and $Amount -gt 0 };
+    "reconcile" = { $Amount -gt 0 -and $Currency -and $Direction }
+}
+if ($ledgerNeeds.ContainsKey($Action) -and -not (& $ledgerNeeds[$Action])) {
+    Write-Host "ERROR: missing values for '$Action'. Examples are at the top of this file (Amount, Currency, Ticker, Units, Price ...)." -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-template" -and -not $Template) {
     Write-Host "ERROR: add -Template TACTICAL_MOMENTUM, HYPER_QUALITY or ABSOLUTE_PASSIVE" -ForegroundColor Red; exit 1
@@ -206,6 +246,51 @@ function Show-Routing($routing) {
     if ($un.Count -gt 0) { Write-Host ("   Not classified (no new money): {0}" -f (($un | ForEach-Object { $_.ticker }) -join ", ")) -ForegroundColor Yellow }
     $color = if ($routing.status -eq "OK") { "Green" } else { "Yellow" }
     Write-Host ("   Next Core money -> {0} ({1}) - {2} [{3}]" -f $routing.route_ticker, $routing.route_bucket, $routing.reason, $routing.status) -ForegroundColor $color
+}
+
+function Show-CashPlan($p) {
+    $colors = @{ DEPLOY = "Green"; CORE_ONLY = "Green"; HOLD_CASH = "Yellow"; WAIT_DEPOSIT = "Cyan" }
+    Write-Host ""
+    Write-Host ("== Cash plan {0}: {1}" -f $p.plan_date, $p.verdict) -ForegroundColor $colors[$p.verdict]
+    Write-Host ("   {0}" -f $p.reason)
+    $bp = ($p.buying_power.PSObject.Properties | ForEach-Object { "{0} {1}" -f $_.Value, $_.Name }) -join " | "
+    Write-Host ("   Buying power (above your buffer): {0}   Minimum trade: US {1} USD, TASE {2} ILS" -f $bp, $p.minimum_trade.US, $p.minimum_trade.TASE)
+    if ($p.buying_power_after_trades) {
+        $after = ($p.buying_power_after_trades.PSObject.Properties | ForEach-Object { "{0} {1}" -f $_.Value, $_.Name }) -join " | "
+        Write-Host ("   Left after the trades below: {0}" -f $after) -ForegroundColor Gray
+    }
+    foreach ($l in @($p.layers)) {
+        Write-Host ("   {0,-10} target {1,5}% | actual {2,6}% | gap {3,6} points" -f $l.layer, $l.target_pct, $l.actual_pct, $l.gap_pts)
+    }
+    # @(...) around the whole if: Windows PowerShell unrolls a one-item array into a single object.
+    $list = @(if ($p.verdict -eq "WAIT_DEPOSIT") { $p.alternative } else { $p.trades })
+    if ($list.Count -gt 0) {
+        $title = if ($p.verdict -eq "WAIT_DEPOSIT") { "If you do not want to wait, the rules allow:" } else { "Trades the rules allow (you decide):" }
+        Write-Host ""; Write-Host ("   {0}" -f $title) -ForegroundColor Cyan
+        foreach ($t in $list) {
+            $ceiling = if ($t.price_ceiling) { " | price ceiling $($t.price_ceiling)" } else { "" }
+            Write-Host ("   {0,-8} {1,-6} {2} units x {3} = {4} {5} (fee {6}, {7}%){8}" -f `
+                $t.layer, $t.ticker, $t.units, $t.last_price, $t.amount, $t.currency, $t.est_fee, $t.fee_pct, $ceiling)
+            Write-Host ("            {0}; layer after: {1}%" -f $t.why, $t.layer_after_pct) -ForegroundColor Gray
+        }
+    }
+    foreach ($x in @($p.not_placed)) {
+        if ($x.reason -eq "BELOW_MINIMUM_TRADE") {
+            Write-Host ("   Not placed: {0} {1} - below the minimum trade (room {2} {3}, minimum {4})" -f $x.layer, $x.ticker, $x.max_amount, $x.currency, $x.minimum_trade) -ForegroundColor Yellow
+        } else {
+            Write-Host ("   Not placed: {0} {1} - {2}" -f $x.layer, $x.ticker, $x.reason) -ForegroundColor Yellow
+        }
+    }
+    foreach ($r in @($p.requires_entry_review)) {
+        Write-Host ("   Needs an entry review first: {0} ({1})" -f $r.ticker, (($r.reasons) -join " + ")) -ForegroundColor Yellow
+    }
+    if ($list.Count -eq 0) {
+        foreach ($c in @($p.closest_candidates)) {
+            Write-Host ("   Closest: {0} {1} Z {2} | Value Zone price gate {3}" -f $c.ticker, $c.classification, $c.z, $c.price_at_z_minus_1)
+        }
+    }
+    foreach ($n in @($p.notes)) { Write-Host ("   Note: {0}" -f $n) -ForegroundColor Yellow }
+    Write-Host ("   {0}" -f $p.wording) -ForegroundColor Gray
 }
 
 function Show-Findings($title, $findings) {
@@ -319,6 +404,53 @@ switch ($Action) {
         Show-Routing $r.routing
     }
     "core" { Show-Routing (Call "Get" "/me/core/routing") }
+    "cash-plan" {
+        $p = Call "Get" "/me/cash-plan"
+        Start-Report "cash_plan"; Show-CashPlan $p; Stop-Report $p
+    }
+    { $_ -in @("deposit", "withdraw", "exchange", "buy", "sell", "dividend", "reconcile") } {
+        $types = @{ deposit = "DEPOSIT"; withdraw = "WITHDRAWAL"; exchange = "EXCHANGE"; buy = "BUY"; sell = "SELL";
+                    dividend = "DIVIDEND"; reconcile = "RECONCILIATION" }
+        $payload = @{ type = $types[$Action] }
+        if ($Amount -gt 0) { $payload.amount = $Amount }
+        if ($Currency) { $payload.currency = $Currency.ToUpper() }
+        if ($Ticker) { $payload.ticker = $Ticker }
+        if ($Units -gt 0) { $payload.units = $Units }
+        if ($Price -gt 0) { $payload.price = $Price }
+        if ($Fee -ge 0) { $payload.fee = $Fee }
+        if ($Date) { $payload.date = $Date }
+        if ($Note) { $payload.memo = $Note }
+        if ($Override) { $payload.override = $Override }
+        if ($ToCurrency) { $payload.to_currency = $ToCurrency.ToUpper() }
+        if ($Received -gt 0) { $payload.received = $Received }
+        if ($Direction) { $payload.direction = $Direction }
+        if ($Category) { $payload.category = $Category }
+        $r = Call "Post" "/me/ledger" $payload
+        $what = if ($r.ticker) { "{0} {1} units {2}" -f $r.type, $r.ticker, $r.units } else { "{0} {1} {2}" -f $r.type, $r.amount, $r.currency }
+        Write-Host ("Recorded: {0} ({1})" -f $what, $r.executed_at) -ForegroundColor Green
+        $cash = ($r.cash.PSObject.Properties | ForEach-Object { "{0} {1}" -f $_.Value, $_.Name }) -join " | "
+        Write-Host ("Cash in the ledger now: {0}" -f $cash)
+    }
+    "ledger" {
+        foreach ($e in @(Call "Get" "/me/ledger?limit=20")) {
+            $line = "{0}  {1,-14} {2,-8} {3,10} {4} {5}" -f ([datetime]$e.executed_at).ToString("yyyy-MM-dd HH:mm"), `
+                $e.transaction_type, $e.asset_symbol, $e.total_amount, $e.currency, `
+                $(if ($e.quantity) { "($($e.quantity) x $($e.price_per_unit))" } else { "" })
+            if ($e.fee -gt 0) { $line += " fee $($e.fee)" }
+            if ($e.override_reason) { $line += " | override: $($e.override_reason)" }
+            if ($e.memo) { $line += " | $($e.memo)" }
+            Write-Host $line
+        }
+    }
+    "set-cash" {
+        $payload = @{}
+        if ($Schedule) { $payload.schedule = $Schedule }
+        if ($DepositDay -gt 0) { $payload.deposit_day = $DepositDay }
+        if ($WaitDays -ge 0) { $payload.wait_days = $WaitDays }
+        if ($payload.Count -eq 0) { Write-Host "ERROR: add -Schedule DAILY and/or -DepositDay 11 and/or -WaitDays 3" -ForegroundColor Red; exit 1 }
+        $r = Call "Put" "/me/cash-settings" $payload
+        Write-Host ("Cash plan: {0}; deposit day {1}; waits {2} days before it." -f $r.schedule, $r.deposit_day, $r.wait_days) -ForegroundColor Green
+    }
     "entry-review" {
         $payload = @{ cause = $Cause; moat = $Moat; roic_checked = [bool]$RoicChecked }
         if ($Note) { $payload.note = $Note }

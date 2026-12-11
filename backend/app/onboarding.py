@@ -36,9 +36,16 @@ DB_ERRORS = {"NOT_AUTHENTICATED": 401, "TEMPLATE_REQUIRED": 409, "INVALID_TEMPLA
              "INVALID_BUCKET": 422, "INVALID_REGION": 422, "INVALID_BENCHMARK": 422, "INVALID_PRESET": 422,
              "TARGETS_REQUIRED": 422, "INVALID_TARGET": 422, "TARGETS_SUM": 422, "NOT_CORE": 409,
              "EXPOSURE_REQUIRED": 409, "NO_TARGET_FOR_BUCKET": 409,
-             "CAUSE_REQUIRED": 422, "INVALID_MOAT": 422, "ROIC_TREND_REQUIRED": 422}
+             "CAUSE_REQUIRED": 422, "INVALID_MOAT": 422, "ROIC_TREND_REQUIRED": 422,
+             "INVALID_SCHEDULE": 422, "INVALID_TYPE": 422, "INVALID_AMOUNT": 422, "INVALID_CURRENCY": 422,
+             "INVALID_UNITS": 422, "INVALID_FEE": 422, "INVALID_EXCHANGE": 422, "INVALID_RECONCILIATION": 422,
+             "ZERO_MARGIN_VIOLATION": 409, "NO_GHOST_ASSETS_VIOLATION": 409, "RULE_VIOLATION": 409}
 RULE_SETTINGS = ("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS", "DEEP_Z_THRESHOLD", "DEEP_DRAWDOWN_PCT")
 ENTRY_MOATS = ("WIDE", "NARROW", "NONE")
+CASH_SCHEDULES = ("OFF", "DAILY", "WEEKLY")
+ENTRY_TYPES = ("DEPOSIT", "WITHDRAWAL", "EXCHANGE", "BUY", "SELL", "DIVIDEND", "RECONCILIATION")
+ENTRY_FIELDS = ("amount", "currency", "ticker", "units", "price", "fee", "date", "memo", "override",
+                "to_currency", "received", "direction", "category")
 REVIEW_KINDS = ("BORDERLINE", "DATA_SUSPECT")
 CORE_BUCKETS = ("US_EQUITY", "INTL_EQUITY", "BONDS", "HOME_EQUITY", "LOCAL_BONDS")
 CORE_PRESETS = ("GLOBAL_THREE_FUND", "US_TILTED", "EQUITY_ONLY", "CAUTIOUS", "CUSTOM")
@@ -288,6 +295,53 @@ async def mark_entry_review(sb_user, asset_id: str, cause: str, moat: str, roic_
         raise OnboardingError(422, "CAUSE_REQUIRED: write why the price fell (one or two lines, or a link)")
     return await _rpc(sb_user, "fn_mark_entry_review", {"p_asset": asset_id, "p_cause": cause.strip(), "p_moat": moat,
                                                         "p_roic_checked": bool(roic_checked), "p_note": note})
+
+
+async def cash_plan(sb_user, user_id: str) -> dict:
+    """Today's cash plan on the latest prices (CR-011): trades the rules allow, or why none."""
+    return await _rpc(sb_user, "fn_cash_plan", {"p_user": user_id})
+
+
+async def cash_plan_history(sb_user, user_id: str, limit: int = 30) -> List[dict]:
+    try:
+        return await _db(lambda: (sb_user.table("cash_plans").select("plan_date,verdict,plan").eq("user_id", user_id)
+                                  .order("plan_date", desc=True).limit(limit).execute().data)) or []
+    except Exception as err:
+        _raise_db(err)
+
+
+async def set_cash_settings(sb_user, schedule: Optional[str] = None, deposit_day: Optional[int] = None,
+                            wait_days: Optional[int] = None, clear_deposit_day: bool = False) -> dict:
+    if schedule is not None:
+        schedule = schedule.upper().strip()
+        if schedule not in CASH_SCHEDULES:
+            raise OnboardingError(422, f"INVALID_SCHEDULE: use one of {', '.join(CASH_SCHEDULES)}")
+    return await _rpc(sb_user, "fn_set_cash_settings", {"p_schedule": schedule, "p_deposit_day": deposit_day,
+                                                        "p_wait_days": wait_days,
+                                                        "p_clear_deposit_day": clear_deposit_day})
+
+
+async def record_entry(sb_user, entry: Dict[str, Any]) -> dict:
+    """Record what happened at the broker. The ledger trigger enforces every golden and soft rule."""
+    entry_type = str(entry.get("type") or "").upper().strip()
+    if entry_type not in ENTRY_TYPES:
+        raise OnboardingError(422, f"INVALID_TYPE: use one of {', '.join(ENTRY_TYPES)}")
+    params = {"p_type": entry_type}
+    for field in ENTRY_FIELDS:
+        value = entry.get(field)
+        if value is not None and value != "":
+            params[f"p_{field}"] = value
+    return await _rpc(sb_user, "fn_record_entry", params)
+
+
+async def ledger(sb_user, user_id: str, limit: int = 20) -> List[dict]:
+    try:
+        return await _db(lambda: (sb_user.table("ops_log")
+                                  .select("executed_at,transaction_type,asset_symbol,quantity,price_per_unit,total_amount,"
+                                          "currency,fx_rate,fee,memo,override_reason")
+                                  .eq("user_id", user_id).order("executed_at", desc=True).limit(limit).execute().data)) or []
+    except Exception as err:
+        _raise_db(err)
 
 
 async def find_asset(sb_user, user_id: str, ticker: str) -> Optional[str]:

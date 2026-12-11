@@ -30,6 +30,11 @@ Endpoints:
   PUT  /me/core/targets                 Core sub-targets {"preset": ..., "targets": {...}}
   GET  /me/core/routing                 where the next Core money goes and why
   POST /me/positions/{ticker}/entry-review    deep-discount review {"cause", "moat", "roic_checked", "note"}
+  GET  /me/cash-plan                    today's cash plan (trades the rules allow, or why none)
+  GET  /me/cash-plans                   stored daily plans (latest first)
+  PUT  /me/cash-settings                {"schedule": OFF|DAILY|WEEKLY, "deposit_day", "wait_days", "clear_deposit_day"}
+  POST /me/ledger                       record a broker event {"type": DEPOSIT|WITHDRAWAL|EXCHANGE|BUY|SELL|DIVIDEND|RECONCILIATION, ...}
+  GET  /me/ledger                       latest ledger entries
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -61,8 +66,8 @@ from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
 from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
-                         core_routing, import_file, mark_entry_review, mark_rule_review, onboarding_status, portfolio_review,
-                         set_core_targets, set_exposure, set_industry_group, set_manual_price,
+                         cash_plan, cash_plan_history, core_routing, import_file, ledger, record_entry, mark_entry_review, mark_rule_review, onboarding_status, portfolio_review,
+                         set_cash_settings, set_core_targets, set_exposure, set_industry_group, set_manual_price,
                          set_preferred_fund, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
 from .quality import QualityError, get_audits, get_value_zone, mark_audit, run_daily_quality
 from .market_data import is_tase_symbol, market_data, normalize_price
@@ -132,7 +137,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.9.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.11.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -244,6 +249,30 @@ class EntryReview(BaseModel):
     moat: str              # WIDE | NARROW | NONE (NONE ends the review as Invalidated)
     roic_checked: bool     # ROIC trend of the last 3 years checked
     note: Optional[str] = None
+
+
+class CashSettings(BaseModel):
+    schedule: Optional[str] = None       # OFF | DAILY | WEEKLY
+    deposit_day: Optional[int] = None    # 1-28: day of the month a deposit usually arrives
+    wait_days: Optional[int] = None      # 0-10: how many days before it the plan waits
+    clear_deposit_day: bool = False
+
+
+class LedgerEntry(BaseModel):
+    type: str
+    amount: Optional[float] = None
+    currency: Optional[str] = None
+    ticker: Optional[str] = None
+    units: Optional[float] = None
+    price: Optional[float] = None
+    fee: Optional[float] = None
+    date: Optional[str] = None          # YYYY-MM-DD, value / trade date
+    memo: Optional[str] = None
+    override: Optional[str] = None      # documented reason for a soft-rule BUY
+    to_currency: Optional[str] = None   # EXCHANGE
+    received: Optional[float] = None    # EXCHANGE: amount received, as the broker shows it
+    direction: Optional[str] = None     # RECONCILIATION: IN | OUT
+    category: Optional[str] = None      # RECONCILIATION: INTEREST | FEES | DIVIDEND_TAX | FX | UNEXPLAINED
 
 
 class RuleReview(BaseModel):
@@ -509,5 +538,47 @@ async def my_entry_review(ticker: str, body: EntryReview, user: AuthenticatedUse
     asset_id = await _asset_or_404(sb_user, user, ticker)
     try:
         return await mark_entry_review(sb_user, asset_id, body.cause, body.moat, body.roic_checked, body.note)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/cash-plan")
+async def my_cash_plan(user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await cash_plan(get_user_supabase(user.access_token), user.user_id)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/cash-plans")
+async def my_cash_plans(limit: int = 30, user: AuthenticatedUser = Depends(current_user)) -> list:
+    try:
+        return await cash_plan_history(get_user_supabase(user.access_token), user.user_id, max(1, min(limit, 365)))
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.put("/me/cash-settings")
+async def my_cash_settings(body: CashSettings, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await set_cash_settings(get_user_supabase(user.access_token), body.schedule, body.deposit_day,
+                                       body.wait_days, body.clear_deposit_day)
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.post("/me/ledger")
+async def my_ledger_entry(body: LedgerEntry, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    try:
+        return await record_entry(get_user_supabase(user.access_token), body.model_dump()
+                                  if hasattr(body, "model_dump") else body.dict())
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/ledger")
+async def my_ledger(limit: int = 20, user: AuthenticatedUser = Depends(current_user)) -> list:
+    try:
+        return await ledger(get_user_supabase(user.access_token), user.user_id, max(1, min(limit, 500)))
     except OnboardingError as err:
         raise _http(err) from err
