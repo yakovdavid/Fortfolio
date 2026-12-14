@@ -23,8 +23,8 @@ Phase discipline applies: this document defines *what* the system does; each sec
 | 4d-1 | Data: fund price source + manual price + daily-NAV freshness (CR-007), fundamentals anomaly inputs and industry (CR-003 / CR-006 data) - migration 10 | Done, verified 2026-12-09 (rollback scenario on Supabase; live server: 5127527 priced from Bizportal, 246.39 agorot = 2.4639 ILS, as of 2026-12-09) |
 | **4d-2** | **Rules:** CR-002 borderline review, CR-003 alert in views + review, CR-004 Needs rating, CR-005 layer finding, CR-006 industry cap + `SECTOR_LOCK`, CR-008 band columns - migration 11 | Done, 2026-12-09 (rollback scenario on Supabase: Credit Services 50.39% and Software 44.23% of Quality -> SECTOR_LOCK; INTU and ECL BORDERLINE_REVIEW; loosening to 45% lists Software only) |
 | 4e | Money routing (done 2026-12-10), in this order: CR-012 Core sub-allocation (exposure fields, bucket targets, buy-most-underweight), CR-009 deep-discount entry review, Core Shield (§4), CR-011 daily cash plan | 4e-1 (CR-012 + Core Shield, migration 12) done 2026-12-10: Jake's Core classified (US: VOO, 5127527, RSP, BRK-B, SCHD; Intl: VXUS; Bonds: BND), targets 65/25/10, preferred VOO / VXUS / BND -> next Core money to BND (5.04 vs 4.90 points, relative 20% vs 49%). 4e-2 (CR-009 entry review, migration 13) done 2026-12-10: FICO (-65%), INTU (-58%), ADBE (-42%) require an entry review (drawdown trigger); a BUY of ADBE is rejected for SECTOR_LOCK + ENTRY_REVIEW_REQUIRED. 4e-3 (CR-011 daily cash plan, migration 14) done 2026-12-10: IBI fees set (US $7.50 -> minimum $1,500; TASE 0.08% min 2.35 -> 470 ILS), deposit day 11 / wait 3 days -> first plan WAIT_DEPOSIT. Phase 4e done. |
-| 4f | Ledger entry from the script (DEPOSIT, WITHDRAWAL, EXCHANGE with amount received, BUY, SELL, DIVIDEND, RECONCILIATION; every golden and soft rule through the ledger trigger) + closing-price freshness for the cash plan only (market closed and fetched after the last close: US 09:30-16:00 NY, TASE 09:59-17:25 IL, Mon-Fri, holidays not modelled) - migrations 15 (buying power before trades) and 16 | Done 2026-12-11; Jake's deposit day 14, wait 4 days. **Next: 4c (separate approval) or Phase 5** |
-| 4c | Moat Evidence: quantitative moat indicators + suggested rating the user confirms | Planned (separate approval) |
+| 4f | Ledger entry from the script (DEPOSIT, WITHDRAWAL, EXCHANGE with amount received, BUY, SELL, DIVIDEND, RECONCILIATION; every golden and soft rule through the ledger trigger) + closing-price freshness for the cash plan only (market closed and fetched after the last close: US 09:30-16:00 NY, TASE 09:59-17:25 IL, Mon-Fri, holidays not modelled) - migrations 15 (buying power before trades) and 16 | Done 2026-12-11; Jake's deposit day 14, wait 4 days. |
+| 4c | Moat Evidence level A (approved 2026-12-13): up to 10 fiscal years from FMP (key-metrics, ratios, income-statement); score 0-10 = ROIC >= 15% persistence (3) + ROIC trend (1) + operating margin level (2) + margin stability (1) + revenue consistency (2) + FCF/net income (1); 8-10 WIDE, 5-7 NARROW, 0-4 NONE, < 5 years none. Gross margin not used (100% for payment networks). `moat_evidence` (global), `moat_decisions` (append-only, every rating change or confirmation with the evidence snapshot), `fn_confirm_moat`, `ui_moat_evidence`, review findings MOAT_SUGGESTION_AVAILABLE / MOAT_DIFFERS (INFO only). Live preview without storing (`moat-preview`) - migration 17 | Done 2026-12-14 (migration 17 applied; ROIC gates added after the first real run: WIDE needs ROIC >= 15% in >= 80% of years and a non-falling trend, ROIC rarely >= 15% -> NONE; `cap_reason`). **Next: Phase 5** |
 | 5 | Frontend: Dashboard, OpsLog, alerts | Planned |
 
 ---
@@ -74,7 +74,7 @@ No stops, no sells. Drift is corrected only with new deposits.
 
 ### 3.3 Quality
 
-**R1 — Moat (Phase 2.2 schema, Phase 5 UI).** Manual per user and ticker: `WIDE | NARROW | NONE | UNRATED`, default `UNRATED`. Never derived from data. Only Wide or Narrow pass the entry rule.
+**R1 — Moat (Phase 2.2 schema, Phase 5 UI).** Manual per user and ticker: `WIDE | NARROW | NONE | UNRATED`, default `UNRATED`. Never derived from data. Only Wide or Narrow pass the entry rule. Since 4c the system shows a data-based *suggestion* next to the rating; the suggestion never changes the rating, never opens or closes a gate, and every rating change is logged with the evidence of that moment.
 
 **R2 — Value Zone entry (Phase 3 data, Phase 4 templates).** Every rule of the active template must pass; unknown data fails its rule.
 
@@ -253,7 +253,7 @@ Source: `claude/fortfolio-inbox.md`. *Open* = accepted into the spec, not built 
 | Theme tags + `THEME_LOCK` (user-defined themes, e.g. "AI disruption risk") | CR-006 | Post-MVP |
 | Benchmark line in Portfolio Pulse (user's template-weighted benchmark) | CR-001 | Post-MVP |
 | Moat Evidence level B: AI-written qualitative moat analysis (API key, cost per run, advice-free wording) | 4c discussion 2026-11-30 | Post-MVP |
-| Moat Evidence level A: quantitative moat indicators + suggested rating | 4c | Separate approval |
+| Moat Evidence level A: quantitative moat indicators + suggested rating | 4c | Built 2026-12-13 (migration 17) |
 | Alerts system: catalog (rules, rule-based opportunities, allocation, calendar, data, account / security), per-alert subscription and channel (in-app, push, e-mail) | 2026-11-30 | Phase 5 |
 | Rebalance (> 2.5 points) | §4 | Post-MVP (Core Shield moved to 4e) |
 | Timing tilts inside Core (FTRE: deepest below 52-week high; ASO: CAPE / equity risk premium; BPE: VOO-RSP breadth) - optional, clearly labelled | CR-012 amendment (rejected for MVP) | Post-MVP, if ever |

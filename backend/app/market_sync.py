@@ -23,6 +23,7 @@ from .fundamentals import (
     last_completed_us_session,
     not_covered_row,
 )
+from .moat import WINDOW_YEARS, compute_moat_evidence, not_covered_evidence
 from .quality import run_daily_cash_plans, run_daily_quality
 from .supabase_client import get_supabase
 
@@ -85,21 +86,23 @@ class MarketSync:
         }
 
         rows: List[dict] = []
+        evidence: List[dict] = []
         for symbol in symbols:
             if not force and symbol in fresh:
                 report["skipped_fresh"].append(symbol)
                 continue
             if not is_fmp_covered(symbol):
                 rows.append(not_covered_row(symbol))
+                evidence.append(not_covered_evidence(symbol))
                 report["not_covered"].append(symbol)
                 continue
             try:
                 km, rt, annual, earn, km_annual, profile = await asyncio.gather(
                     fmp.key_metrics_ttm(symbol),
                     fmp.ratios_ttm(symbol),
-                    fmp.ratios_annual(symbol),
+                    fmp.ratios_annual(symbol, limit=WINDOW_YEARS),
                     fmp.earnings(symbol),
-                    fmp.key_metrics_annual(symbol),
+                    fmp.key_metrics_annual(symbol, limit=WINDOW_YEARS),
                     fmp.profile(symbol),
                 )
             except FMPNotConfigured:
@@ -140,6 +143,7 @@ class MarketSync:
                 report.setdefault("data_suspect", []).append({"symbol": symbol, "reasons": reasons})
             rows.append(row)
             report["updated"].append({"symbol": symbol, "status": row["status"]})
+            evidence.append(await self._moat_evidence(symbol, km_annual, annual))
 
         if rows:
             now_iso = _utcnow().isoformat()
@@ -149,9 +153,60 @@ class MarketSync:
             await _db(lambda: sb.table("fundamentals").upsert(rows, on_conflict="symbol").execute())
         if events:
             await _db(lambda: sb.table("fundamentals_events").insert(events).execute())
+        if evidence:
+            report["moat_evidence"] = await self._store_moat_evidence(sb, evidence)
 
         report["finished_at"] = _utcnow().isoformat()
         return report
+
+    # ------------------------------------------------------------------ #
+    # Moat evidence (phase 4c) - evidence only, never the rating (R1)    #
+    # ------------------------------------------------------------------ #
+    async def _moat_evidence(self, symbol: str, km_annual: Any, ratios_annual: Any) -> dict:
+        """Evidence from payloads already fetched + one income-statement call.
+
+        A failed income-statement call only drops the revenue indicator
+        (evidence PARTIAL); it never fails the fundamentals refresh.
+        """
+        try:
+            income = await fmp.income_statement_annual(symbol, limit=WINDOW_YEARS)
+        except FMPNotConfigured:
+            raise
+        except FMPError as err:
+            logger.warning("Income statement fetch failed for %s: %s", symbol, err)
+            income = []
+        return compute_moat_evidence(symbol, key_metrics_annual=km_annual or [],
+                                     ratios_annual=ratios_annual or [], income_annual=income or [])
+
+    async def _store_moat_evidence(self, sb, evidence: List[dict]) -> Dict[str, Any]:
+        now_iso = _utcnow().isoformat()
+        for e in evidence:
+            e["fetched_at"] = now_iso
+            e["source"] = "FMP"
+        try:
+            await _db(lambda: sb.table("moat_evidence").upsert(evidence, on_conflict="symbol").execute())
+        except Exception as err:   # e.g. migration 17 not applied yet: fundamentals must still sync
+            logger.warning("Moat evidence not stored: %s", err)
+            return {"stored": 0, "error": str(err)[:200]}
+        return {"stored": len(evidence)}
+
+    async def preview_moat(self, symbols: List[str]) -> List[dict]:
+        """Compute evidence live from FMP without writing anything (dry run / candidate check)."""
+        out: List[dict] = []
+        for symbol in symbols:
+            if not is_fmp_covered(symbol):
+                out.append(not_covered_evidence(symbol))
+                continue
+            try:
+                km_annual, ratios_annual = await asyncio.gather(
+                    fmp.key_metrics_annual(symbol, limit=WINDOW_YEARS),
+                    fmp.ratios_annual(symbol, limit=WINDOW_YEARS))
+                out.append(await self._moat_evidence(symbol, km_annual, ratios_annual))
+            except FMPNotConfigured:
+                raise
+            except FMPError as err:
+                out.append({"symbol": symbol, "status": "ERROR", "error": str(err)})
+        return out
 
     # ------------------------------------------------------------------ #
     # Daily closes                                                       #

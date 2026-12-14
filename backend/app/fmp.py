@@ -93,6 +93,9 @@ class FMPClient:
     async def key_metrics_annual(self, symbol: str, limit: int = 1) -> Any:
         return await self._get("/key-metrics", symbol=symbol, period="annual", limit=limit)
 
+    async def income_statement_annual(self, symbol: str, limit: int = 10) -> Any:
+        return await self._get("/income-statement", symbol=symbol, period="annual", limit=limit)
+
     async def profile(self, symbol: str) -> Any:
         return await self._get("/profile", symbol=symbol)
 

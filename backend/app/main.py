@@ -35,6 +35,9 @@ Endpoints:
   PUT  /me/cash-settings                {"schedule": OFF|DAILY|WEEKLY, "deposit_day", "wait_days", "clear_deposit_day"}
   POST /me/ledger                       record a broker event {"type": DEPOSIT|WITHDRAWAL|EXCHANGE|BUY|SELL|DIVIDEND|RECONCILIATION, ...}
   GET  /me/ledger                       latest ledger entries
+  GET  /me/moat?ticker=                 data-based Moat evidence next to your rating (+ decision history for one ticker)
+  GET  /me/moat-preview?symbols=MA,V    compute Moat evidence live from FMP, nothing stored (dry run / candidates)
+  POST /me/positions/{ticker}/moat      set or re-confirm your Moat rating {"moat": WIDE|NARROW|NONE, "note"}
 
   Internal (X-API-Key, service-to-service only - never from the client):
   POST /internal/sync                   manual DSVE market-data sync
@@ -65,7 +68,8 @@ from .config import get_settings
 from .dsve import dsve
 from .fmp import FMPNotConfigured, fmp
 from .market_sync import market_sync
-from .onboarding import (OnboardingError, apply_template, export_data, find_asset, get_settings_bundle,
+from .onboarding import (OnboardingError, apply_template, confirm_moat, export_data, find_asset, get_settings_bundle,
+                         moat_evidence, moat_history,
                          cash_plan, cash_plan_history, core_routing, import_file, ledger, record_entry, mark_entry_review, mark_rule_review, onboarding_status, portfolio_review,
                          set_cash_settings, set_core_targets, set_exposure, set_industry_group, set_manual_price,
                          set_preferred_fund, set_purchase_date, set_rule_setting, update_settings, upsert_fees)
@@ -137,7 +141,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.11.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.12.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -248,6 +252,11 @@ class EntryReview(BaseModel):
     cause: str             # why the price fell
     moat: str              # WIDE | NARROW | NONE (NONE ends the review as Invalidated)
     roic_checked: bool     # ROIC trend of the last 3 years checked
+    note: Optional[str] = None
+
+
+class MoatRating(BaseModel):
+    moat: str                    # WIDE | NARROW | NONE - your rating; the suggestion is evidence only
     note: Optional[str] = None
 
 
@@ -580,5 +589,43 @@ async def my_ledger_entry(body: LedgerEntry, user: AuthenticatedUser = Depends(c
 async def my_ledger(limit: int = 20, user: AuthenticatedUser = Depends(current_user)) -> list:
     try:
         return await ledger(get_user_supabase(user.access_token), user.user_id, max(1, min(limit, 500)))
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/moat")
+async def my_moat(ticker: Optional[str] = None, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    try:
+        rows = await moat_evidence(sb_user, user.user_id, ticker)
+        history = None
+        if ticker:
+            if not rows:
+                raise HTTPException(status_code=404,
+                                    detail=f"NO_MOAT_EVIDENCE: {ticker.upper()} is not a stock in your Quality or Satellite layers")
+            history = await moat_history(sb_user, await _asset_or_404(sb_user, user, ticker))
+        return {"items": rows, "history": history}
+    except OnboardingError as err:
+        raise _http(err) from err
+
+
+@app.get("/me/moat-preview")
+async def my_moat_preview(symbols: str = Query(..., description="comma-separated, e.g. MA,V,FICO"),
+                          user: AuthenticatedUser = Depends(current_user)) -> list:
+    wanted = sorted({s.strip().upper() for s in symbols.split(",") if s.strip()})
+    if not wanted or len(wanted) > 20:
+        raise HTTPException(status_code=422, detail="SYMBOLS_REQUIRED: give 1-20 symbols, comma-separated")
+    try:
+        return await market_sync.preview_moat(wanted)
+    except FMPNotConfigured as err:
+        raise HTTPException(status_code=503, detail=str(err)) from err
+
+
+@app.post("/me/positions/{ticker}/moat")
+async def my_moat_rating(ticker: str, body: MoatRating, user: AuthenticatedUser = Depends(current_user)) -> dict:
+    sb_user = get_user_supabase(user.access_token)
+    asset_id = await _asset_or_404(sb_user, user, ticker)
+    try:
+        return await confirm_moat(sb_user, asset_id, body.moat, body.note)
     except OnboardingError as err:
         raise _http(err) from err

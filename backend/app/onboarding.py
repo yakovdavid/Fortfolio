@@ -297,6 +297,46 @@ async def mark_entry_review(sb_user, asset_id: str, cause: str, moat: str, roic_
                                                         "p_roic_checked": bool(roic_checked), "p_note": note})
 
 
+MOAT_RATINGS = ("WIDE", "NARROW", "NONE")
+MOAT_EVIDENCE_COLUMNS = ("ticker,layer_code,is_held,is_legacy,moat,suggested_moat,cap_reason,score,max_score,evidence_status,"
+                         "years_used,latest_fiscal_year_end,roic_years_above_15,roic_window_avg_pct,roic_3y_avg_pct,"
+                         "roic_min_pct,op_margin_5y_avg_pct,op_margin_5y_std_pts,revenue_up_years,"
+                         "revenue_years_compared,fcf_conversion_5y_pct,points,missing,roic_by_year,"
+                         "evidence_fetched_at,review_status,last_decision_at,last_decision_source,last_decision_note")
+
+
+async def confirm_moat(sb_user, asset_id: str, moat: str, note: Optional[str] = None) -> dict:
+    """Set or re-confirm the user's own Moat rating (R1). Logged with the evidence shown."""
+    moat = (moat or "").upper().strip()
+    if moat not in MOAT_RATINGS:
+        raise OnboardingError(422, "INVALID_MOAT: rate the Moat as WIDE, NARROW or NONE")
+    return await _rpc(sb_user, "fn_confirm_moat", {"p_asset": asset_id, "p_moat": moat,
+                                                   "p_note": (note or "").strip() or None})
+
+
+async def moat_evidence(sb_user, user_id: str, ticker: Optional[str] = None) -> List[dict]:
+    """Data-based Moat evidence next to the user's rating (Quality / Satellite stocks)."""
+    def query():
+        q = sb_user.table("ui_moat_evidence").select(MOAT_EVIDENCE_COLUMNS).eq("user_id", user_id)
+        if ticker:
+            q = q.eq("ticker", ticker.upper().strip())
+        return q.order("ticker").execute().data
+    try:
+        return await _db(query) or []
+    except Exception as err:
+        _raise_db(err)
+
+
+async def moat_history(sb_user, asset_id: str, limit: int = 20) -> List[dict]:
+    try:
+        return await _db(lambda: (sb_user.table("moat_decisions")
+                                  .select("decided_at,source,previous_moat,moat,suggested_moat,evidence_score,agrees,note")
+                                  .eq("asset_id", asset_id).order("decided_at", desc=True).limit(limit)
+                                  .execute().data)) or []
+    except Exception as err:
+        _raise_db(err)
+
+
 async def cash_plan(sb_user, user_id: str) -> dict:
     """Today's cash plan on the latest prices (CR-011): trades the rules allow, or why none."""
     return await _rpc(sb_user, "fn_cash_plan", {"p_user": user_id})

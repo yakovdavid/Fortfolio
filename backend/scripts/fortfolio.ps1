@@ -36,6 +36,11 @@
 #   ... -Action withdraw  -Amount 500 -Currency USD
 #   ... -Action reconcile -Amount 3 -Currency ILS -Direction OUT -Category FEES [-Note "..."]
 #   ... -Action ledger                     (latest 20 entries)
+#   Moat evidence (data-based suggestion; your rating is the only one the rules use):
+#   ... -Action moat                       (all your stocks: your rating vs the suggestion)
+#   ... -Action moat -Ticker INTU          (full evidence + decision history)
+#   ... -Action moat-preview -Ticker "MA,V,FICO,MCO"   (live from FMP, nothing stored - also for candidates)
+#   ... -Action confirm-moat -Ticker INTU -Moat NARROW [-Note "why"]
 #
 # preview / commit / review also save the full result to Documents\Fortfolio\personal\reports
 # (a readable .txt and the raw .json) - that folder is never committed to GitHub.
@@ -44,7 +49,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("status", "template", "settings", "set-template", "preview", "commit", "review", "export", "set-date", "set-setting", "set-price", "set-rule", "set-industry", "mark-review",
                  "set-exposure", "set-core-targets", "set-preferred", "core", "entry-review", "cash-plan", "set-cash",
-                 "deposit", "withdraw", "exchange", "buy", "sell", "dividend", "reconcile", "ledger")]
+                 "deposit", "withdraw", "exchange", "buy", "sell", "dividend", "reconcile", "ledger",
+                 "moat", "moat-preview", "confirm-moat")]
     [string]$Action,
     [string]$File = "",
     [ValidateSet("TACTICAL_MOMENTUM", "HYPER_QUALITY", "ABSOLUTE_PASSIVE")]
@@ -128,6 +134,12 @@ if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_
 }
 if ($Action -eq "entry-review" -and (-not $Ticker -or -not $Cause.Trim() -or -not $Moat -or -not $RoicChecked)) {
     Write-Host "ERROR: add -Ticker FICO -Cause ""why the price fell"" -Moat NARROW (WIDE / NARROW / NONE) -RoicChecked (only after you checked the ROIC trend; optional -Note)" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "moat-preview" -and -not $Ticker) {
+    Write-Host "ERROR: add -Ticker ""MA,V,FICO"" (1-20 US tickers, comma-separated)" -ForegroundColor Red; exit 1
+}
+if ($Action -eq "confirm-moat" -and (-not $Ticker -or -not $Moat)) {
+    Write-Host "ERROR: add -Ticker INTU -Moat NARROW (WIDE / NARROW / NONE; optional -Note ""why"")" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "set-industry" -and (-not $Ticker -or -not $PSBoundParameters.ContainsKey("Group"))) {
     Write-Host "ERROR: add -Ticker PAYX -Group ""industry name"" (use -Group """" to go back to the data provider's industry)" -ForegroundColor Red; exit 1
@@ -293,6 +305,30 @@ function Show-CashPlan($p) {
     Write-Host ("   {0}" -f $p.wording) -ForegroundColor Gray
 }
 
+function Show-Evidence($e, [switch]$Detail) {
+    $name = if ($e.ticker) { $e.ticker } else { $e.symbol }
+    $sugg = if ($e.suggested_moat) { "{0} ({1}/10)" -f $e.suggested_moat, $e.score } else { "no suggestion ($($e.evidence_status)$($e.status))" }
+    $mine = if ($null -ne $e.moat) { "yours {0,-8} " -f $e.moat } else { "" }
+    $tag = switch ($e.review_status) { "DIFFERS" { "  <- differs" } "UNRATED" { "  <- not rated yet" } default { "" } }
+    Write-Host ("{0,-7} {1}data suggests {2}{3}" -f $name, $mine, $sugg, $tag) -ForegroundColor $(if ($e.review_status -eq "DIFFERS") { "Yellow" } else { "Gray" })
+    if (-not $Detail) { return }
+    $p = $e.points
+    Write-Host ("   ROIC >= 15% in {0} of {1} years (avg {2}%, last 3 years {3}%, lowest {4}%)  -> {5} + trend {6}" -f `
+        $e.roic_years_above_15, $e.years_used, $e.roic_window_avg_pct, $e.roic_3y_avg_pct, $e.roic_min_pct, $p.roic_persistence, $p.roic_trend)
+    Write-Host ("   Operating margin 5y avg {0}% (spread {1} points)                       -> {2} + stability {3}" -f `
+        $e.op_margin_5y_avg_pct, $e.op_margin_5y_std_pts, $p.margin_level, $p.margin_stability)
+    Write-Host ("   Revenue grew in {0} of {1} years                                       -> {2}" -f $e.revenue_up_years, $e.revenue_years_compared, $p.revenue_consistency)
+    Write-Host ("   Free cash flow / net income 5y avg {0}%                                 -> {1}" -f $e.fcf_conversion_5y_pct, $p.cash_conversion)
+    if ($e.roic_by_year) {
+        $years = ($e.roic_by_year.PSObject.Properties | Sort-Object Name | ForEach-Object { "{0}:{1}" -f $_.Name, $_.Value }) -join "  "
+        Write-Host "   ROIC by year: $years"
+    }
+    $capText = @{ "ROIC_NOT_PERSISTENT" = "ROIC above 15% in fewer than 80% of years"; "ROIC_TREND_DOWN" = "ROIC of the last 3 years is falling";
+                  "ROIC_RARELY_ABOVE_15" = "ROIC rarely above 15%" }
+    if ($e.cap_reason) { Write-Host ("   Suggestion capped by the ROIC rule: {0}" -f $capText[$e.cap_reason]) -ForegroundColor DarkYellow }
+    if ($e.missing) { Write-Host ("   Missing data (scored 0): {0}" -f ($e.missing -join ", ")) -ForegroundColor DarkYellow }
+}
+
 function Show-Findings($title, $findings) {
     $list = @($findings)
     if ($list.Count -eq 0) { return }
@@ -432,7 +468,8 @@ switch ($Action) {
         Write-Host ("Cash in the ledger now: {0}" -f $cash)
     }
     "ledger" {
-        foreach ($e in @(Call "Get" "/me/ledger?limit=20")) {
+        $ledgerList = Call "Get" "/me/ledger?limit=20"   # PowerShell 5.1: a JSON array arrives as ONE object
+        foreach ($e in $ledgerList) {
             $line = "{0}  {1,-14} {2,-8} {3,10} {4} {5}" -f ([datetime]$e.executed_at).ToString("yyyy-MM-dd HH:mm"), `
                 $e.transaction_type, $e.asset_symbol, $e.total_amount, $e.currency, `
                 $(if ($e.quantity) { "($($e.quantity) x $($e.price_per_unit))" } else { "" })
@@ -450,6 +487,34 @@ switch ($Action) {
         if ($payload.Count -eq 0) { Write-Host "ERROR: add -Schedule DAILY and/or -DepositDay 11 and/or -WaitDays 3" -ForegroundColor Red; exit 1 }
         $r = Call "Put" "/me/cash-settings" $payload
         Write-Host ("Cash plan: {0}; deposit day {1}; waits {2} days before it." -f $r.schedule, $r.deposit_day, $r.wait_days) -ForegroundColor Green
+    }
+    "moat" {
+        $path = if ($Ticker) { "/me/moat?ticker=$Ticker" } else { "/me/moat" }
+        $r = Call "Get" $path
+        Write-Host "Data-based Moat evidence (a suggestion only - your rating is what the rules use):" -ForegroundColor Cyan
+        foreach ($e in @($r.items)) { if ($Ticker) { Show-Evidence $e -Detail } else { Show-Evidence $e } }
+        if ($Ticker -and $r.history) {
+            Write-Host ""; Write-Host "Your rating decisions:" -ForegroundColor Cyan
+            foreach ($d in @($r.history)) {
+                Write-Host ("  {0}  {1,-8} {2} -> {3}  (suggestion then: {4} {5}/10){6}" -f ([datetime]$d.decided_at).ToString("yyyy-MM-dd"),
+                    $d.source, $d.previous_moat, $d.moat, $d.suggested_moat, $d.evidence_score, $(if ($d.note) { " | $($d.note)" } else { "" }))
+            }
+        }
+        if (-not $Ticker) { Write-Host ""; Write-Host "Details for one stock: -Action moat -Ticker INTU" }
+    }
+    "moat-preview" {
+        Write-Host "Computing live from FMP (nothing is stored)..." -ForegroundColor Cyan
+        $previewList = Call "Get" "/me/moat-preview?symbols=$Ticker"   # PowerShell 5.1: a JSON array arrives as ONE object
+        foreach ($e in $previewList) {
+            if ($e.status -eq "ERROR") { Write-Host ("{0}: data provider error ({1})" -f $e.symbol, $e.error) -ForegroundColor Red; continue }
+            Show-Evidence $e -Detail; Write-Host ""
+        }
+    }
+    "confirm-moat" {
+        $payload = @{ moat = $Moat }
+        if ($Note) { $payload.note = $Note }
+        $r = Call "Post" "/me/positions/$Ticker/moat" $payload
+        Write-Host $r.message -ForegroundColor $(if ($r.agrees -eq $false) { "Yellow" } else { "Green" })
     }
     "entry-review" {
         $payload = @{ cause = $Cause; moat = $Moat; roic_checked = [bool]$RoicChecked }
