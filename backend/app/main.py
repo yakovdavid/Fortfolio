@@ -141,7 +141,7 @@ async def lifespan(app: FastAPI):
         await fmp.aclose()
 
 
-app = FastAPI(title="Fortfolio Backend", version="2.12.0", lifespan=lifespan)
+app = FastAPI(title="Fortfolio Backend", version="2.13.0", lifespan=lifespan)
 
 if get_settings().cors_origins:
     app.add_middleware(
@@ -228,7 +228,7 @@ class PurchaseDate(BaseModel):
 
 
 class RuleSetting(BaseModel):
-    setting: str          # INDUSTRY_CAP_PCT | BORDERLINE_BAND_PTS
+    setting: str          # INDUSTRY_CAP_PCT | BORDERLINE_BAND_PTS | DEEP_* | EARNINGS_WINDOW_SESSIONS
     value: float
     confirm: bool = False  # required to loosen the industry cap
 

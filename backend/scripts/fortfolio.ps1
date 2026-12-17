@@ -25,6 +25,7 @@
 #   powershell -ExecutionPolicy Bypass -File $F -Action core                    (where the next Core money goes)
 #   powershell -ExecutionPolicy Bypass -File $F -Action entry-review -Ticker FICO -Cause "why it fell" -Moat NARROW -RoicChecked
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name DEEP_DRAWDOWN_PCT -Value 40    (or DEEP_Z_THRESHOLD -2.0)
+#   powershell -ExecutionPolicy Bypass -File $F -Action set-rule -Name EARNINGS_WINDOW_SESSIONS -Value 10   (0-20, 0 = off)
 #   powershell -ExecutionPolicy Bypass -File $F -Action cash-plan                (today's plan: trades the rules allow, or why none)
 #   powershell -ExecutionPolicy Bypass -File $F -Action set-cash -Schedule DAILY -DepositDay 11 -WaitDays 3
 #   Ledger (what happened at the broker; every rule applies):
@@ -129,8 +130,8 @@ if ($Action -eq "set-price" -and (-not $Ticker -or $Value -eq "" -or $Date -notm
 if ($Action -eq "set-setting" -and (-not $Name -or $Value -eq "")) {
     Write-Host "ERROR: add -Name <setting> -Value <value>, e.g. -Name operational_cash_buffer -Value 300" -ForegroundColor Red; exit 1
 }
-if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS", "DEEP_Z_THRESHOLD", "DEEP_DRAWDOWN_PCT") -or $Value -eq "")) {
-    Write-Host "ERROR: add -Name INDUSTRY_CAP_PCT (25-60), BORDERLINE_BAND_PTS (1-5), DEEP_Z_THRESHOLD (-3.0 to -1.5) or DEEP_DRAWDOWN_PCT (25-60), and -Value <number>" -ForegroundColor Red; exit 1
+if ($Action -eq "set-rule" -and ($Name -notin @("INDUSTRY_CAP_PCT", "BORDERLINE_BAND_PTS", "DEEP_Z_THRESHOLD", "DEEP_DRAWDOWN_PCT", "EARNINGS_WINDOW_SESSIONS") -or $Value -eq "")) {
+    Write-Host "ERROR: add -Name INDUSTRY_CAP_PCT (25-60), BORDERLINE_BAND_PTS (1-5), DEEP_Z_THRESHOLD (-3.0 to -1.5), DEEP_DRAWDOWN_PCT (25-60) or EARNINGS_WINDOW_SESSIONS (0-20), and -Value <number>" -ForegroundColor Red; exit 1
 }
 if ($Action -eq "entry-review" -and (-not $Ticker -or -not $Cause.Trim() -or -not $Moat -or -not $RoicChecked)) {
     Write-Host "ERROR: add -Ticker FICO -Cause ""why the price fell"" -Moat NARROW (WIDE / NARROW / NONE) -RoicChecked (only after you checked the ROIC trend; optional -Note)" -ForegroundColor Red; exit 1
@@ -284,6 +285,9 @@ function Show-CashPlan($p) {
             Write-Host ("   {0,-8} {1,-6} {2} units x {3} = {4} {5} (fee {6}, {7}%){8}" -f `
                 $t.layer, $t.ticker, $t.units, $t.last_price, $t.amount, $t.currency, $t.est_fee, $t.fee_pct, $ceiling)
             Write-Host ("            {0}; layer after: {1}%" -f $t.why, $t.layer_after_pct) -ForegroundColor Gray
+            if ($t.earnings -and $t.earnings.flag -eq "EARNINGS_SOON") {
+                Write-Host ("            WARNING: quarterly report {0} (in {1} sessions) - allowed by rule, the report can move the price sharply" -f $t.earnings.report_date, $t.earnings.sessions) -ForegroundColor Yellow
+            }
         }
     }
     foreach ($x in @($p.not_placed)) {
@@ -298,7 +302,8 @@ function Show-CashPlan($p) {
     }
     if ($list.Count -eq 0) {
         foreach ($c in @($p.closest_candidates)) {
-            Write-Host ("   Closest: {0} {1} Z {2} | Value Zone price gate {3}" -f $c.ticker, $c.classification, $c.z, $c.price_at_z_minus_1)
+            $soon = if ($c.earnings -and $c.earnings.flag -eq "EARNINGS_SOON") { " | report {0} (in {1} sessions)" -f $c.earnings.report_date, $c.earnings.sessions } else { "" }
+            Write-Host ("   Closest: {0} {1} Z {2} | Value Zone price gate {3}{4}" -f $c.ticker, $c.classification, $c.z, $c.price_at_z_minus_1, $soon)
         }
     }
     foreach ($n in @($p.notes)) { Write-Host ("   Note: {0}" -f $n) -ForegroundColor Yellow }
@@ -395,7 +400,13 @@ switch ($Action) {
             Write-Host ("Loosening {0}: {1} -> {2}" -f $r.setting, $r.old_value, $r.new_value) -ForegroundColor Yellow
             $unlock = @($r.would_unlock)
             if ($unlock.Count -eq 0) { Write-Host "Nothing would unlock today." }
-            foreach ($u in $unlock) { Write-Host ("   would unlock: {0} {1} ({2}% of the layer) [{3}]" -f $u.layer, $u.industry, $u.share_pct, (($u.tickers) -join ", ")) }
+            foreach ($u in $unlock) {
+                if ($r.setting -eq "EARNINGS_WINDOW_SESSIONS") {
+                    Write-Host ("   warning would disappear: {0} (report {1}, in {2} sessions)" -f $u.ticker, $u.report_date, $u.sessions)
+                } else {
+                    Write-Host ("   would unlock: {0} {1} ({2}% of the layer) [{3}]" -f $u.layer, $u.industry, $u.share_pct, (($u.tickers) -join ", "))
+                }
+            }
             $answer = Read-Host "Type YES to confirm the looser rule (the change is logged)"
             if ($answer -ne "YES") { Write-Host "Cancelled - nothing changed."; exit 0 }
             $r = Call "Put" "/me/rules" @{ setting = $Name; value = [double]$Value; confirm = $true }
